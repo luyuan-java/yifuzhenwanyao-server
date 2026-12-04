@@ -1,0 +1,5 @@
+bin/
+.local-data/
+*.exe
+*.out
+*.log

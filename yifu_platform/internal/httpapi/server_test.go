@@ -1,0 +1,194 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/domain"
+	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/httpapi"
+	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/monetization"
+	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/service"
+	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/ticket"
+)
+
+func TestZeroP2WAndComplianceCatalogGuardrails(t *testing.T) {
+	items := monetization.DefaultCatalog()
+	tiers := monetization.DefaultTravelPassTiers()
+	if err := monetization.ValidateCatalog(items, tiers); err != nil {
+		t.Fatalf("default catalog failed compliance validation: %v", err)
+	}
+	bad := append([]monetization.CatalogItem(nil), items...)
+	bad[0].CombatBonus = 1
+	if err := monetization.ValidateCatalog(bad, tiers); err == nil {
+		t.Fatalf("expected error when catalog item has non-zero combatBonus")
+	}
+	gacha := append([]monetization.CatalogItem(nil), items...)
+	gacha[0].IsGacha = true
+	if err := monetization.ValidateCatalog(gacha, tiers); err == nil {
+		t.Fatalf("expected error when catalog item enables gacha")
+	}
+	badCopy := append([]monetization.CatalogItem(nil), items...)
+	badCopy[0].Description = "请点广告支持作者，扫描收款码捐赠"
+	if err := monetization.ValidateCatalog(badCopy, tiers); err == nil {
+		t.Fatalf("expected error when description contains store-rejection wording")
+	}
+}
+
+func TestPlatformEndToEndMonetizationTeamShareAndSettlement(t *testing.T) {
+	secret := "platform-test-secret"
+	battleMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer battleMock.Close()
+
+	svc, err := service.NewPlatformService(service.Config{
+		BattleHTTPBaseURL:     battleMock.URL,
+		BattleWSBaseURL:       "wss://battle.example.test",
+		PlatformPublicBaseURL: "https://platform.example.test",
+		SharedSecret:          secret,
+		RewardedAdSlotEnabled: false, // 首审默认关闭激励视频
+	})
+	if err != nil {
+		t.Fatalf("init platform service: %v", err)
+	}
+	ts := httptest.NewServer(httpapi.NewServer(svc, secret, "*").Handler())
+	defer ts.Close()
+
+	// 1. CORS 预检放行（WebGL / 小游戏硬要求）
+	optReq, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/auth/login", nil)
+	optResp, err := http.DefaultClient.Do(optReq)
+	if err != nil || optResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected CORS 204 preflight, got err=%v resp=%v", err, optResp)
+	}
+	_ = optResp.Body.Close()
+
+	// 2. Steam PC 玩家与微信小游戏玩家登录，核验按端分层商业化策略与反上班红线
+	steamLogin := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "steam", DeviceID: "steam_host_01", Nickname: "青云房主",
+	})
+	if !steamLogin.MonetizationPolicy.BuyToPlayBase || steamLogin.MonetizationPolicy.InterstitialAdsAllowed || steamLogin.MonetizationPolicy.RewardedAdSlotEnabled {
+		t.Fatalf("unexpected steam policy: %+v", steamLogin.MonetizationPolicy)
+	}
+	if steamLogin.AntiWorkPolicy.StaminaCap != 0 || steamLogin.AntiWorkPolicy.DailyMandatoryQuests != 0 || !steamLogin.AntiWorkPolicy.ZeroPayToWinEnforced {
+		t.Fatalf("anti-work policy violated: %+v", steamLogin.AntiWorkPolicy)
+	}
+
+	wxLogin := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "wechat_minigame", DeviceID: "wx_ally_02", Nickname: "清荷队友",
+	})
+	if wxLogin.MonetizationPolicy.Tier != monetization.TierMiniGame || wxLogin.MonetizationPolicy.InterstitialAdsAllowed || !wxLogin.MonetizationPolicy.PermanentAdFreeCardAvail {
+		t.Fatalf("unexpected wechat policy: %+v", wxLogin.MonetizationPolicy)
+	}
+
+	// 3. 微信玩家在首审广告关闭下买断“永久免广告特权卡”，验证可直接跳过播放领取招财灵币
+	adFreeBuy := postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: wxLogin.Profile.PlayerID, ItemID: "perm_ad_free_card", PayWithCoins: false,
+	})
+	if adFreeBuy.CombatBonusGranted != 0 || !adFreeBuy.Profile.HasPermanentAdFree {
+		t.Fatalf("ad-free card purchase invalid: %+v", adFreeBuy)
+	}
+	adClaim := postJSON[domain.ClaimRewardedAdResponse](t, ts.URL+"/api/v1/ads/rewarded/claim", domain.ClaimRewardedAdRequest{
+		PlayerID: wxLogin.Profile.PlayerID, PlatformID: "wechat_minigame", SlotID: "post_match_bonus", UserInitiated: true,
+	})
+	if !adClaim.Ok || !adClaim.SkippedViaAdFree || adClaim.CombatBonusGranted != 0 {
+		t.Fatalf("permanent ad-free bypass failed: %+v", adClaim)
+	}
+
+	// 4. 房主购入春节招财庭院主题 + 永不过期战令，验证开黑房全队视觉共享（0 数值）
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: steamLogin.Profile.PlayerID, ItemID: "theme_spring_golden_courtyard", PayWithCoins: false,
+	})
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: steamLogin.Profile.PlayerID, ItemID: "travel_pass_spring_v1", PayWithCoins: false,
+	})
+
+	roomResp := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{
+		PlayerID: steamLogin.Profile.PlayerID, Mode: "coop", MaxPlayers: 4, HeroID: "hero_daotong",
+		Affixes: []string{"affix_festive_bounty"},
+	})
+	joinResp := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/join", domain.JoinRoomRequest{
+		PlayerID: wxLogin.Profile.PlayerID, RoomCode: roomResp.Room.RoomCode, HeroID: "hero_lingyi",
+	})
+	if joinResp.Room.SharedRoomThemeID != "theme_spring_golden_courtyard" || joinResp.Room.SharedByPlayerID != steamLogin.Profile.PlayerID || joinResp.Room.SharedThemeCombatBonus != 0 {
+		t.Fatalf("expected team shared theme with 0 combat bonus: %+v", joinResp.Room)
+	}
+
+	// 5. 开局建房并核验票据 + 重连票据
+	startResp := postJSON[domain.StartRoomResponse](t, ts.URL+"/api/v1/rooms/start", domain.StartRoomRequest{
+		PlayerID: steamLogin.Profile.PlayerID, RoomID: roomResp.Room.RoomID,
+	})
+	if !startResp.Ok || len(startResp.PlayerGrants) != 2 {
+		t.Fatalf("expected 2 player battle grants, got %+v", startResp)
+	}
+	reResp := postJSON[domain.ReconnectTicketResponse](t, ts.URL+"/api/v1/rooms/reconnect-ticket", domain.ReconnectTicketRequest{
+		PlayerID: wxLogin.Profile.PlayerID, RoomID: roomResp.Room.RoomID,
+	})
+	if !reResp.Ok || reResp.BattleTicket == "" {
+		t.Fatalf("reconnect ticket failed: %+v", reResp)
+	}
+
+	// 6. 幂等结算回调 + 永不过期战令领取
+	settleBody, _ := json.Marshal(domain.SettlementCallbackRequest{
+		MatchID: startResp.MatchID, RoomID: roomResp.Room.RoomID, Result: "victory", WavesCleared: 8, DurationSec: 210,
+		Players: []domain.PlayerSettlementRow{
+			{PlayerID: steamLogin.Profile.PlayerID, Kills: 48, PassXpEarned: 150, FestiveCoins: 90, IsMvp: true},
+			{PlayerID: wxLogin.Profile.PlayerID, Kills: 22, RevivesAssisted: 1, PassXpEarned: 130, FestiveCoins: 80},
+		},
+	})
+	for i := 0; i < 2; i++ {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/battle/settle", bytes.NewReader(settleBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Yifu-Signature", ticket.SignBody(settleBody, secret))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("settlement callback %d failed: err=%v resp=%v", i, err, resp)
+		}
+		var sr domain.SettlementCallbackResponse
+		_ = json.NewDecoder(resp.Body).Decode(&sr)
+		_ = resp.Body.Close()
+		if i == 1 && !sr.DuplicateIgnored {
+			t.Fatalf("expected second settlement callback to be idempotently ignored")
+		}
+	}
+
+	passResp, err := http.Get(ts.URL + "/api/v1/pass/status?playerId=" + steamLogin.Profile.PlayerID)
+	if err != nil {
+		t.Fatalf("pass status failed: %v", err)
+	}
+	var pass domain.TravelPassStatusResponse
+	_ = json.NewDecoder(passResp.Body).Decode(&pass)
+	_ = passResp.Body.Close()
+	if !pass.NeverExpires || pass.ExpiresAtUnix != 0 || pass.CurrentXp != 150 {
+		t.Fatalf("unexpected never-expiring travel pass state: %+v", pass)
+	}
+
+	// 领取 1 级免费+付费战令奖励
+	_ = postJSON[map[string]any](t, ts.URL+"/api/v1/pass/claim", domain.ClaimPassRequest{
+		PlayerID: steamLogin.Profile.PlayerID, Level: 1, PaidTrack: false,
+	})
+	_ = postJSON[map[string]any](t, ts.URL+"/api/v1/pass/claim", domain.ClaimPassRequest{
+		PlayerID: steamLogin.Profile.PlayerID, Level: 1, PaidTrack: true,
+	})
+}
+
+func postJSON[T any](t *testing.T, url string, payload any) T {
+	t.Helper()
+	b, _ := json.Marshal(payload)
+	resp, err := http.Post(url, "application/json", bytes.NewReader(b))
+	if err != nil {
+		t.Fatalf("POST %s failed: %v", url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		t.Fatalf("POST %s status=%d", url, resp.StatusCode)
+	}
+	var out T
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode response from %s: %v", url, err)
+	}
+	return out
+}
