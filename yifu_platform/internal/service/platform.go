@@ -390,8 +390,8 @@ func (s *PlatformService) CreateRoom(req domain.CreateRoomRequest) (domain.RoomV
 		p.SelectedHeroID = req.HeroID
 	}
 	maxP := req.MaxPlayers
-	if maxP <= 0 || maxP > 4 {
-		maxP = 4
+	if maxP <= 0 || maxP > 5 {
+		maxP = 5
 	}
 	mode := req.Mode
 	if mode == "" {

@@ -107,9 +107,12 @@ func TestPlatformEndToEndMonetizationTeamShareAndSettlement(t *testing.T) {
 	})
 
 	roomResp := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{
-		PlayerID: steamLogin.Profile.PlayerID, Mode: "coop", MaxPlayers: 4, HeroID: "hero_daotong",
+		PlayerID: steamLogin.Profile.PlayerID, Mode: "coop", MaxPlayers: 5, HeroID: "hero_daotong",
 		Affixes: []string{"affix_festive_bounty"},
 	})
+	if roomResp.Room.MaxPlayers != 5 {
+		t.Fatalf("expected maxPlayers=5, got %d", roomResp.Room.MaxPlayers)
+	}
 	joinResp := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/join", domain.JoinRoomRequest{
 		PlayerID: wxLogin.Profile.PlayerID, RoomCode: roomResp.Room.RoomCode, HeroID: "hero_lingyi",
 	})
@@ -173,6 +176,55 @@ func TestPlatformEndToEndMonetizationTeamShareAndSettlement(t *testing.T) {
 	_ = postJSON[map[string]any](t, ts.URL+"/api/v1/pass/claim", domain.ClaimPassRequest{
 		PlayerID: steamLogin.Profile.PlayerID, Level: 1, PaidTrack: true,
 	})
+}
+
+func TestFivePlayerPartyCap(t *testing.T) {
+	svc, err := service.NewPlatformService(service.Config{
+		SharedSecret:          "secret-5p",
+		BattleHTTPBaseURL:     "http://127.0.0.1:1",
+		BattleWSBaseURL:       "ws://127.0.0.1:1",
+		PlatformPublicBaseURL: "http://127.0.0.1:18081",
+	})
+	if err != nil {
+		t.Fatalf("init platform service: %v", err)
+	}
+	ts := httptest.NewServer(httpapi.NewServer(svc, "secret-5p", "*").Handler())
+	defer ts.Close()
+
+	players := make([]string, 6)
+	for i := 0; i < 6; i++ {
+		login := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+			PlatformID: "webgl", DeviceID: "dev_5p_" + string(rune('a'+i)), Nickname: "道友" + string(rune('1'+i)),
+		})
+		players[i] = login.Profile.PlayerID
+	}
+
+	rm := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{
+		PlayerID: players[0], Mode: "coop", MaxPlayers: 9, HeroID: "hero_daotong",
+	})
+	if rm.Room.MaxPlayers != 5 {
+		t.Fatalf("expected maxPlayers capped at 5, got %d", rm.Room.MaxPlayers)
+	}
+	for i := 1; i < 5; i++ {
+		joined := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/join", domain.JoinRoomRequest{
+			PlayerID: players[i], RoomCode: rm.Room.RoomCode, HeroID: "hero_lingyi",
+		})
+		if len(joined.Room.Members) != i+1 {
+			t.Fatalf("expected %d members, got %d", i+1, len(joined.Room.Members))
+		}
+	}
+
+	overflowBody, _ := json.Marshal(domain.JoinRoomRequest{
+		PlayerID: players[5], RoomCode: rm.Room.RoomCode, HeroID: "hero_leixiu",
+	})
+	resp, err := http.Post(ts.URL+"/api/v1/rooms/join", "application/json", bytes.NewReader(overflowBody))
+	if err != nil {
+		t.Fatalf("6th join request error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 6th player rejected with 400 room is full, got %d", resp.StatusCode)
+	}
 }
 
 func postJSON[T any](t *testing.T, url string, payload any) T {
