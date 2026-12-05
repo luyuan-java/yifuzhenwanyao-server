@@ -203,7 +203,7 @@ func DefaultCatalog() []CatalogItem {
 			Title:           "飞剑与符阵 · 金元宝祥云特效",
 			Description:     "将符法拖尾与法阵印记替换为柔和明亮的祥云金元宝粒子特效，纯视觉无伤害变化。",
 			Category:        "vfx_skin",
-			PreviewSpriteID: "abilities__icon_talisman",
+			PreviewSpriteID: "preserved-ui__icon_talisman",
 			PriceCoins:      350,
 			PriceCentsCNY:   900,
 			SupportsGifting: true,
