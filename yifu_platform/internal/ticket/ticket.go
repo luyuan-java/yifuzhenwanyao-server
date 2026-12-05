@@ -18,6 +18,7 @@ type BattleClaims struct {
 	Nickname         string   `json:"nickname"`
 	HeroID           string   `json:"heroId"`
 	SkinID           string   `json:"skinId"`
+	EquippedVfxID    string   `json:"equippedVfxId"`
 	RoomThemeID      string   `json:"roomThemeId"`
 	SharedByPlayerID string   `json:"sharedByPlayerId"`
 	Affixes          []string `json:"affixes"`

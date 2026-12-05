@@ -227,6 +227,100 @@ func TestFivePlayerPartyCap(t *testing.T) {
 	}
 }
 
+func TestPersistencePaymentVerifyAndAnalyticsFunnel(t *testing.T) {
+	dataPath := t.TempDir() + "/platform_state.json"
+	paySecret := "pay-webhook-secret"
+
+	svc1, err := service.NewPlatformService(service.Config{
+		SharedSecret:          "secret-persist",
+		PaymentWebhookSecret:  paySecret,
+		DataFilePath:          dataPath,
+		BattleHTTPBaseURL:     "http://127.0.0.1:1",
+		BattleWSBaseURL:       "ws://127.0.0.1:1",
+		PlatformPublicBaseURL: "http://127.0.0.1:18081",
+	})
+	if err != nil {
+		t.Fatalf("init svc1: %v", err)
+	}
+	ts1 := httptest.NewServer(httpapi.NewServer(svc1, "secret-persist", "*").Handler())
+
+	login := postJSON[domain.LoginResponse](t, ts1.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "wechat_minigame", DeviceID: "persist_wx_1", Nickname: "招财道友",
+	})
+
+	// 伪造签名必须被拒
+	badBody, _ := json.Marshal(domain.VerifyPaymentRequest{
+		PlayerID: login.Profile.PlayerID, PlatformID: "wechat_minigame",
+		ItemID: "bundle_five_blessings_coop", ReceiptID: "wx_ord_001", Signature: "bad-sig", AmountCentsCNY: 3800,
+	})
+	badResp, err := http.Post(ts1.URL+"/api/v1/payments/verify", "application/json", bytes.NewReader(badBody))
+	if err != nil || badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected invalid signature rejected with 400, err=%v resp=%v", err, badResp)
+	}
+	_ = badResp.Body.Close()
+
+	// 合法验签 + 幂等重放保护
+	signPayload := login.Profile.PlayerID + "|bundle_five_blessings_coop|wx_ord_001|3800"
+	sig := ticket.SignBody([]byte(signPayload), paySecret)
+	v1 := postJSON[domain.VerifyPaymentResponse](t, ts1.URL+"/api/v1/payments/verify", domain.VerifyPaymentRequest{
+		PlayerID: login.Profile.PlayerID, PlatformID: "wechat_minigame",
+		ItemID: "bundle_five_blessings_coop", ReceiptID: "wx_ord_001", Signature: sig, AmountCentsCNY: 3800,
+	})
+	if !v1.Ok || v1.Duplicate || v1.CombatBonusGranted != 0 || v1.Order.AmountCentsCNY != 3800 {
+		t.Fatalf("unexpected first verify payment response: %+v", v1)
+	}
+	v2 := postJSON[domain.VerifyPaymentResponse](t, ts1.URL+"/api/v1/payments/verify", domain.VerifyPaymentRequest{
+		PlayerID: login.Profile.PlayerID, PlatformID: "wechat_minigame",
+		ItemID: "bundle_five_blessings_coop", ReceiptID: "wx_ord_001", Signature: sig, AmountCentsCNY: 3800,
+	})
+	if !v2.Ok || !v2.Duplicate {
+		t.Fatalf("expected duplicate receipt idempotent response, got %+v", v2)
+	}
+
+	// 记录漏斗事件并关闭 svc1 模拟进程重启
+	_ = postJSON[map[string]any](t, ts1.URL+"/api/v1/analytics/event", domain.AnalyticsEventRequest{
+		PlayerID: login.Profile.PlayerID, PlatformID: "wechat_minigame", EventName: "settlement_gift_click", Value: 1,
+	})
+	ts1.Close()
+
+	// 重启新实例，验证玩家资产、订单账本与漏斗营收均完整恢复
+	svc2, err := service.NewPlatformService(service.Config{
+		SharedSecret:          "secret-persist",
+		PaymentWebhookSecret:  paySecret,
+		DataFilePath:          dataPath,
+		BattleHTTPBaseURL:     "http://127.0.0.1:1",
+		BattleWSBaseURL:       "ws://127.0.0.1:1",
+		PlatformPublicBaseURL: "http://127.0.0.1:18081",
+	})
+	if err != nil {
+		t.Fatalf("init svc2 from persisted file: %v", err)
+	}
+	ts2 := httptest.NewServer(httpapi.NewServer(svc2, "secret-persist", "*").Handler())
+	defer ts2.Close()
+
+	ordResp, err := http.Get(ts2.URL + "/api/v1/orders?playerId=" + login.Profile.PlayerID)
+	if err != nil {
+		t.Fatalf("get orders failed: %v", err)
+	}
+	var orders domain.OrderListResponse
+	_ = json.NewDecoder(ordResp.Body).Decode(&orders)
+	_ = ordResp.Body.Close()
+	if !orders.Ok || len(orders.Orders) != 1 || orders.Orders[0].ReceiptID != "wx_ord_001" {
+		t.Fatalf("expected 1 persisted order after restart, got %+v", orders)
+	}
+
+	sumResp, err := http.Get(ts2.URL + "/api/v1/analytics/summary")
+	if err != nil {
+		t.Fatalf("get analytics summary failed: %v", err)
+	}
+	var summary domain.AnalyticsSummaryResponse
+	_ = json.NewDecoder(sumResp.Body).Decode(&summary)
+	_ = sumResp.Body.Close()
+	if !summary.Ok || summary.TotalPlayers != 1 || summary.TotalOrders != 1 || summary.TotalRevenueCentsCNY != 3800 {
+		t.Fatalf("unexpected persisted analytics summary: %+v", summary)
+	}
+}
+
 func postJSON[T any](t *testing.T, url string, payload any) T {
 	t.Helper()
 	b, _ := json.Marshal(payload)

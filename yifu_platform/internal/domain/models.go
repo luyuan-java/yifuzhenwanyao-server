@@ -129,23 +129,29 @@ type RoomMember struct {
 	Nickname        string `json:"nickname"`
 	HeroID          string `json:"heroId"`
 	SkinID          string `json:"skinId"`
+	EquippedVfxID   string `json:"equippedVfxId"`
 	OwnsRoomThemeID string `json:"ownsRoomThemeId"`
+	OwnsDlcID       string `json:"ownsDlcId"`
 	Ready           bool   `json:"ready"`
 }
 
 type RoomView struct {
-	RoomID               string       `json:"roomId"`
-	RoomCode             string       `json:"roomCode"`
-	HostPlayerID         string       `json:"hostPlayerId"`
-	Mode                 string       `json:"mode"` // "coop" | "solo" | "endless"
-	MaxPlayers           int          `json:"maxPlayers"`
-	Status               string       `json:"status"` // "waiting" | "in_battle" | "finished"
-	MatchID              string       `json:"matchId"`
-	Affixes              []string     `json:"affixes"`
-	SharedRoomThemeID    string       `json:"sharedRoomThemeId"`
-	SharedByPlayerID     string       `json:"sharedByPlayerId"`
-	SharedThemeCombatBonus int        `json:"sharedThemeCombatBonus"` // 恒为 0
-	Members              []RoomMember `json:"members"`
+	RoomID                 string       `json:"roomId"`
+	RoomCode               string       `json:"roomCode"`
+	HostPlayerID           string       `json:"hostPlayerId"`
+	Mode                   string       `json:"mode"` // "coop" | "solo" | "endless"
+	MaxPlayers             int          `json:"maxPlayers"`
+	Status                 string       `json:"status"` // "waiting" | "in_battle" | "finished"
+	MatchID                string       `json:"matchId"`
+	Affixes                []string     `json:"affixes"`
+	SharedRoomThemeID      string       `json:"sharedRoomThemeId"`
+	SharedByPlayerID       string       `json:"sharedByPlayerId"`
+	SharedByNickname       string       `json:"sharedByNickname"`
+	SharedDlcID            string       `json:"sharedDlcId"`
+	SharedDlcByPlayerID    string       `json:"sharedDlcByPlayerId"`
+	SharedDlcByNickname    string       `json:"sharedDlcByNickname"`
+	SharedThemeCombatBonus int          `json:"sharedThemeCombatBonus"` // 恒为 0
+	Members                []RoomMember `json:"members"`
 }
 
 type CreateRoomRequest struct {
@@ -234,4 +240,64 @@ type SettlementCallbackResponse struct {
 	MatchID          string `json:"matchId"`
 	DuplicateIgnored bool   `json:"duplicateIgnored"`
 	ProcessedPlayers int    `json:"processedPlayers"`
+}
+
+type OrderRecord struct {
+	OrderID         string `json:"orderId"`
+	PlayerID        string `json:"playerId"`
+	PlatformID      string `json:"platformId"`
+	ItemID          string `json:"itemId"`
+	PayWithCoins    bool   `json:"payWithCoins"`
+	AmountCoins     int    `json:"amountCoins"`
+	AmountCentsCNY  int    `json:"amountCentsCny"`
+	ReceiptID       string `json:"receiptId"`
+	VerifiedChannel string `json:"verifiedChannel"`
+	Status          string `json:"status"` // "paid" | "coin_redeemed" | "gifted"
+	CreatedAtUnix   int64  `json:"createdAtUnix"`
+}
+
+type VerifyPaymentRequest struct {
+	PlayerID       string `json:"playerId"`
+	PlatformID     string `json:"platformId"`
+	ItemID         string `json:"itemId"`
+	ReceiptID      string `json:"receiptId"`
+	Signature      string `json:"signature"`
+	AmountCentsCNY int    `json:"amountCentsCny"`
+}
+
+type VerifyPaymentResponse struct {
+	Ok                 bool          `json:"ok"`
+	Duplicate          bool          `json:"duplicate"`
+	Order              OrderRecord   `json:"order"`
+	GrantedItemIDs     []string      `json:"grantedItemIds"`
+	CombatBonusGranted int           `json:"combatBonusGranted"` // 恒为 0
+	Profile            PlayerProfile `json:"profile"`
+}
+
+type OrderListResponse struct {
+	Ok     bool          `json:"ok"`
+	Orders []OrderRecord `json:"orders"`
+}
+
+type AnalyticsEventRequest struct {
+	PlayerID   string `json:"playerId"`
+	PlatformID string `json:"platformId"`
+	EventName  string `json:"eventName"`
+	ItemID     string `json:"itemId"`
+	Value      int    `json:"value"`
+}
+
+type AnalyticsCountRow struct {
+	EventName string `json:"eventName"`
+	Count     int    `json:"count"`
+}
+
+type AnalyticsSummaryResponse struct {
+	Ok                   bool                `json:"ok"`
+	TotalPlayers         int                 `json:"totalPlayers"`
+	TotalOrders          int                 `json:"totalOrders"`
+	TotalRevenueCentsCNY int                 `json:"totalRevenueCentsCny"`
+	AdFreeCardOwners     int                 `json:"adFreeCardOwners"`
+	TravelPassOwners     int                 `json:"travelPassOwners"`
+	Events               []AnalyticsCountRow `json:"events"`
 }

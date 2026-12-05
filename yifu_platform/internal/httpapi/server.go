@@ -39,6 +39,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/shop/purchase", s.handlePurchase)
 	mux.HandleFunc("/api/v1/shop/equip", s.handleEquip)
 	mux.HandleFunc("/api/v1/shop/gift", s.handleGift)
+	mux.HandleFunc("/api/v1/payments/verify", s.handleVerifyPayment)
+	mux.HandleFunc("/api/v1/orders", s.handleListOrders)
+	mux.HandleFunc("/api/v1/analytics/event", s.handleAnalyticsEvent)
+	mux.HandleFunc("/api/v1/analytics/summary", s.handleAnalyticsSummary)
 	mux.HandleFunc("/api/v1/pass/status", s.handlePassStatus)
 	mux.HandleFunc("/api/v1/pass/claim", s.handlePassClaim)
 	mux.HandleFunc("/api/v1/ads/rewarded/claim", s.handleRewardedAdClaim)
@@ -161,6 +165,50 @@ func (s *Server) handleGift(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleVerifyPayment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.VerifyPaymentRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.VerifyPayment(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
+	playerID := r.URL.Query().Get("playerId")
+	writeJSON(w, http.StatusOK, domain.OrderListResponse{
+		Ok:     true,
+		Orders: s.svc.ListOrders(playerID),
+	})
+}
+
+func (s *Server) handleAnalyticsEvent(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.AnalyticsEventRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.svc.RecordAnalyticsEvent(req)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAnalyticsSummary(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.GetAnalyticsSummary())
 }
 
 func (s *Server) handlePassStatus(w http.ResponseWriter, r *http.Request) {

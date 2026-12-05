@@ -21,6 +21,8 @@ func main() {
 	battleWS := envOr("YIFU_BATTLE_WS_URL", "ws://127.0.0.1:18082")
 	publicBase := envOr("YIFU_PLATFORM_PUBLIC_URL", "http://127.0.0.1:18081")
 	corsOrigin := envOr("YIFU_CORS_ORIGIN", "*")
+	dataFile := envOr("YIFU_DATA_FILE", "../../.local-data/yifu_platform_state.json")
+	paymentSecret := os.Getenv("YIFU_PAYMENT_WEBHOOK_SECRET")
 	// 合规红线：激励视频默认首审关闭，仅当服务端显式开启时才开放小游戏/移动自愿观影入口
 	rewardedAdEnabled := strings.EqualFold(os.Getenv("YIFU_REWARDED_AD_ENABLED"), "true")
 
@@ -29,6 +31,8 @@ func main() {
 		BattleWSBaseURL:       battleWS,
 		PlatformPublicBaseURL: publicBase,
 		SharedSecret:          sharedSecret,
+		PaymentWebhookSecret:  paymentSecret,
+		DataFilePath:          dataFile,
 		RewardedAdSlotEnabled: rewardedAdEnabled,
 	})
 	if err != nil {
