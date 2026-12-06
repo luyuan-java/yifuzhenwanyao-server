@@ -642,8 +642,20 @@ func (s *PlatformService) CreateRoom(req domain.CreateRoomRequest) (domain.RoomV
 	if mode == "" {
 		mode = "coop"
 	}
-	if mode == "solo" {
+	switch mode {
+	case "solo":
 		maxP = 1
+	case "duel_1v1": // 1v1 好友演武
+		maxP = 2
+	case "doufa": // 2v2~5v5 镇妖斗法（PvPvE）
+		if req.MaxPlayers < 2 || req.MaxPlayers > 10 {
+			maxP = 10
+		} else {
+			maxP = req.MaxPlayers
+		}
+	case "coop", "endless":
+	default:
+		return domain.RoomView{}, errors.New("unsupported room mode")
 	}
 
 	s.seq++
@@ -739,6 +751,10 @@ func (s *PlatformService) StartRoom(req domain.StartRoomRequest) (domain.StartRo
 	if room.HostPlayerID != req.PlayerID && req.PlayerID != "" {
 		s.mu.Unlock()
 		return domain.StartRoomResponse{}, errors.New("only room host can start match")
+	}
+	if (room.Mode == "duel_1v1" || room.Mode == "doufa") && len(room.Members) < 2 {
+		s.mu.Unlock()
+		return domain.StartRoomResponse{}, errors.New("pvp modes need at least 2 players")
 	}
 	recomputeTeamSharedTheme(room)
 	s.seq++

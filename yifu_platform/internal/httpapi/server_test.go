@@ -225,6 +225,27 @@ func TestFivePlayerPartyCap(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 6th player rejected with 400 room is full, got %d", resp.StatusCode)
 	}
+
+	// 1v1 演武锁 2 人；镇妖斗法最多 10 人（5v5）；PvP 少于 2 人禁止开战；未知模式拒绝
+	duel := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{PlayerID: players[5], Mode: "duel_1v1", MaxPlayers: 5})
+	doufa := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{PlayerID: players[5], Mode: "doufa", MaxPlayers: 99})
+	if duel.Room.MaxPlayers != 2 || doufa.Room.MaxPlayers != 10 {
+		t.Fatalf("expected duel=2 doufa=10, got %d/%d", duel.Room.MaxPlayers, doufa.Room.MaxPlayers)
+	}
+	for _, c := range []struct{ path string; body any }{
+		{"/api/v1/rooms/start", domain.StartRoomRequest{PlayerID: players[5], RoomID: duel.Room.RoomID}},
+		{"/api/v1/rooms/create", domain.CreateRoomRequest{PlayerID: players[5], Mode: "battle_royale"}},
+	} {
+		b, _ := json.Marshal(c.body)
+		r, err := http.Post(ts.URL+c.path, "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%s error: %v", c.path, err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode < 400 { // start 失败由现有 handler 统一映射为 502
+			t.Fatalf("expected rejection for %s, got %d", c.path, r.StatusCode)
+		}
+	}
 }
 
 func TestPersistencePaymentVerifyAndAnalyticsFunnel(t *testing.T) {

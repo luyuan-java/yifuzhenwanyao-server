@@ -139,7 +139,7 @@ type RoomView struct {
 	RoomID                 string       `json:"roomId"`
 	RoomCode               string       `json:"roomCode"`
 	HostPlayerID           string       `json:"hostPlayerId"`
-	Mode                   string       `json:"mode"` // "coop" | "solo" | "endless"
+	Mode                   string       `json:"mode"` // "coop" | "solo" | "endless" | "duel_1v1" | "doufa"
 	MaxPlayers             int          `json:"maxPlayers"`
 	Status                 string       `json:"status"` // "waiting" | "in_battle" | "finished"
 	MatchID                string       `json:"matchId"`
