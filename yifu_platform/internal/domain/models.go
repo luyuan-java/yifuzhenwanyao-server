@@ -220,12 +220,16 @@ type PlayerSettlementRow struct {
 	PassXpEarned     int    `json:"passXpEarned"`
 	FestiveCoins     int    `json:"festiveCoins"`
 	IsMvp            bool   `json:"isMvp"`
+	Team             int    `json:"team"`
+	Won              bool   `json:"won"`
 }
 
 type SettlementCallbackRequest struct {
 	MatchID            string                `json:"matchId"`
 	RoomID             string                `json:"roomId"`
 	Result             string                `json:"result"`
+	Mode               string                `json:"mode"`
+	WinnerTeam         int                   `json:"winnerTeam"`
 	WavesCleared       int                   `json:"wavesCleared"`
 	DurationSec        int                   `json:"durationSec"`
 	EndlessModeReached bool                  `json:"endlessModeReached"`

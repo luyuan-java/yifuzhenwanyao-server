@@ -246,6 +246,20 @@ func TestFivePlayerPartyCap(t *testing.T) {
 			t.Fatalf("expected rejection for %s, got %d", c.path, r.StatusCode)
 		}
 	}
+
+	// 1v1 演武结算不污染 PvE BestWave，但仍照常发放永不过期战令经验
+	settleResp := svc.HandleSettlementCallback(domain.SettlementCallbackRequest{
+		MatchID: "match_duel_bestwave_guard", RoomID: duel.Room.RoomID, Result: "pvp_finished",
+		Mode: "duel_1v1", WinnerTeam: 0, WavesCleared: 7,
+		Players: []domain.PlayerSettlementRow{{PlayerID: players[5], Kills: 1, PassXpEarned: 85, FestiveCoins: 30, Won: true}},
+	})
+	if !settleResp.Ok || settleResp.ProcessedPlayers != 1 {
+		t.Fatalf("duel settlement callback failed: %+v", settleResp)
+	}
+	prof, err := svc.GetProfile(players[5])
+	if err != nil || prof.BestWave != 0 || prof.TravelPassXp < 85 {
+		t.Fatalf("duel must not inflate BestWave while still awarding pass XP, got BestWave=%d XP=%d err=%v", prof.BestWave, prof.TravelPassXp, err)
+	}
 }
 
 func TestPersistencePaymentVerifyAndAnalyticsFunnel(t *testing.T) {

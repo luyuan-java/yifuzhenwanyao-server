@@ -913,7 +913,7 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 		p.MatchesPlayed++
 		p.TotalKills += row.Kills
 		p.TotalRevives += row.RevivesAssisted
-		if req.WavesCleared > p.BestWave {
+		if req.Mode != "duel_1v1" && req.WavesCleared > p.BestWave {
 			p.BestWave = req.WavesCleared
 		}
 		p.TravelPassXp += row.PassXpEarned
