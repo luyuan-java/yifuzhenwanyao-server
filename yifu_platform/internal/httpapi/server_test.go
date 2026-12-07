@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/domain"
 	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/httpapi"
@@ -353,6 +354,109 @@ func TestPersistencePaymentVerifyAndAnalyticsFunnel(t *testing.T) {
 	_ = sumResp.Body.Close()
 	if !summary.Ok || summary.TotalPlayers != 1 || summary.TotalOrders != 1 || summary.TotalRevenueCentsCNY != 3800 {
 		t.Fatalf("unexpected persisted analytics summary: %+v", summary)
+	}
+}
+
+func TestRotationForgeAndQuickMatchmakingWithIndivisibleParty(t *testing.T) {
+	secret := "mm-secret"
+	var lastExpected []string
+	battleMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ExpectedPlayerIDs []string `json:"expectedPlayerIds"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		lastExpected = body.ExpectedPlayerIDs
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer battleMock.Close()
+
+	svc, err := service.NewPlatformService(service.Config{
+		BattleHTTPBaseURL:     battleMock.URL,
+		BattleWSBaseURL:       "ws://battle.local",
+		PlatformPublicBaseURL: "http://platform.local",
+		SharedSecret:          secret,
+	})
+	if err != nil {
+		t.Fatalf("init svc: %v", err)
+	}
+	ts := httptest.NewServer(httpapi.NewServer(svc, secret, "*").Handler())
+	defer ts.Close()
+
+	// 1. 周常五行词缀与娱乐轮换查询
+	rotResp, err := http.Get(ts.URL + "/api/v1/rotation/current")
+	if err != nil {
+		t.Fatalf("get rotation: %v", err)
+	}
+	var rot domain.RotationInfoResponse
+	_ = json.NewDecoder(rotResp.Body).Decode(&rot)
+	_ = rotResp.Body.Close()
+	if !rot.Ok || rot.WeeklyAffixID == "" || rot.FeaturedMode == "" || rot.CloneWeaponID == "" {
+		t.Fatalf("invalid rotation response: %+v", rot)
+	}
+
+	// 2. 免费 PvE 炼器台：初始 80 灵粹，0->1 必成消耗 30，永不掉级
+	p := make([]string, 4)
+	for i := 0; i < 4; i++ {
+		lr := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+			PlatformID: "webgl", DeviceID: "mm_dev_" + string(rune('a'+i)), Nickname: "道友" + string(rune('A'+i)),
+		})
+		p[i] = lr.Profile.PlayerID
+		if lr.Profile.ForgeEssence != 80 || len(lr.Profile.ForgeTiers) != 4 {
+			t.Fatalf("expected starter forge essence 80 and 4 slots, got %+v", lr.Profile)
+		}
+	}
+	fr := postJSON[domain.ForgeEnhanceResponse](t, ts.URL+"/api/v1/forge/enhance", domain.ForgeEnhanceRequest{
+		PlayerID: p[0], SlotIndex: 0,
+	})
+	if !fr.Ok || !fr.Succeeded || fr.NewTier != 1 || fr.EssenceLeft != 50 {
+		t.Fatalf("tier 0->1 forge must succeed with 30 essence, got %+v", fr)
+	}
+
+	// 3. 1v1 快速匹配：第 1 人 queued，第 2 人入队即瞬间 matched
+	q1 := postJSON[domain.MatchmakingStatusResponse](t, ts.URL+"/api/v1/matchmaking/enqueue", domain.MatchmakingEnqueueRequest{
+		PlayerID: p[0], Mode: "duel_1v1", HeroID: "hero_daotong",
+	})
+	if q1.Status != "queued" {
+		t.Fatalf("first duel player must be queued, got %+v", q1)
+	}
+	q2 := postJSON[domain.MatchmakingStatusResponse](t, ts.URL+"/api/v1/matchmaking/enqueue", domain.MatchmakingEnqueueRequest{
+		PlayerID: p[1], Mode: "duel_1v1", HeroID: "hero_leixiu",
+	})
+	if q2.Status != "matched" || q2.BattleWsUrl == "" {
+		t.Fatalf("second duel player must match immediately, got %+v", q2)
+	}
+
+	// 4. 不可拆小队（p[0]+p[1] 组房）+ 2 名散人（p[2], p[3]）混排阴阳易势斗法：满 8s 动态扩窗成 2v2 且好友同队！
+	rm := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{
+		PlayerID: p[0], Mode: "polarity_doufa", MaxPlayers: 10, FormationID: "formation_fengyang",
+	})
+	_ = postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/join", domain.JoinRoomRequest{
+		PlayerID: p[1], RoomCode: rm.Room.RoomCode, HeroID: "hero_lingyi",
+	})
+	_, err = svc.EnqueueMatchmaking(domain.MatchmakingEnqueueRequest{PlayerID: p[0], Mode: "polarity_doufa", RoomID: rm.Room.RoomID})
+	if err != nil {
+		t.Fatalf("enqueue premade: %v", err)
+	}
+	_, _ = svc.EnqueueMatchmaking(domain.MatchmakingEnqueueRequest{PlayerID: p[2], Mode: "polarity_doufa"})
+	_, _ = svc.EnqueueMatchmaking(domain.MatchmakingEnqueueRequest{PlayerID: p[3], Mode: "polarity_doufa"})
+	// 推进时钟 +9s 触发动态扩窗成 2v2
+	st := svc.GetMatchmakingStatus(p[0], time.Now().Add(9*time.Second))
+	if st.Status != "matched" || len(lastExpected) != 4 {
+		t.Fatalf("expected relaxed 2v2 match after 9s, status=%+v expected=%v", st, lastExpected)
+	}
+	// p[0] 与 p[1] 必须在同奇偶下标（即战斗服同一阵营）
+	idx0, idx1 := -1, -1
+	for i, id := range lastExpected {
+		if id == p[0] {
+			idx0 = i
+		}
+		if id == p[1] {
+			idx1 = i
+		}
+	}
+	if idx0 < 0 || idx1 < 0 || idx0%2 != idx1%2 {
+		t.Fatalf("premade party must stay on same team (same parity), expected=%v", lastExpected)
 	}
 }
 

@@ -31,6 +31,9 @@ type PlayerProfile struct {
 	TotalKills          int      `json:"totalKills"`
 	TotalRevives        int      `json:"totalRevives"`
 	BestWave            int      `json:"bestWave"`
+	ForgeTiers          []int    `json:"forgeTiers"`   // 4 槽免费 PvE 炼器阶数（0..5），严禁付费购买
+	ForgePity           int      `json:"forgePity"`    // 炼器保底计数（满 3 次失败下次 100% 成功，永不掉级）
+	ForgeEssence        int      `json:"forgeEssence"` // 纯对局免费产出的炼器灵粹
 }
 
 type LoginResponse struct {
@@ -139,11 +142,14 @@ type RoomView struct {
 	RoomID                 string       `json:"roomId"`
 	RoomCode               string       `json:"roomCode"`
 	HostPlayerID           string       `json:"hostPlayerId"`
-	Mode                   string       `json:"mode"` // "coop" | "solo" | "endless" | "duel_1v1" | "doufa"
+	Mode                   string       `json:"mode"` // "coop" | "solo" | "endless" | "duel_1v1" | "doufa" | "skill_clone" | "guard_furnace" | "polarity_doufa"
 	MaxPlayers             int          `json:"maxPlayers"`
 	Status                 string       `json:"status"` // "waiting" | "in_battle" | "finished"
 	MatchID                string       `json:"matchId"`
 	Affixes                []string     `json:"affixes"`
+	FormationID            string       `json:"formationId"`
+	WeeklyAffixID          string       `json:"weeklyAffixId"`
+	CloneWeaponID          string       `json:"cloneWeaponId"`
 	SharedRoomThemeID      string       `json:"sharedRoomThemeId"`
 	SharedByPlayerID       string       `json:"sharedByPlayerId"`
 	SharedByNickname       string       `json:"sharedByNickname"`
@@ -155,11 +161,13 @@ type RoomView struct {
 }
 
 type CreateRoomRequest struct {
-	PlayerID   string   `json:"playerId"`
-	Mode       string   `json:"mode"`
-	MaxPlayers int      `json:"maxPlayers"`
-	HeroID     string   `json:"heroId"`
-	Affixes    []string `json:"affixes"`
+	PlayerID      string   `json:"playerId"`
+	Mode          string   `json:"mode"`
+	MaxPlayers    int      `json:"maxPlayers"`
+	HeroID        string   `json:"heroId"`
+	Affixes       []string `json:"affixes"`
+	FormationID   string   `json:"formationId"`
+	CloneWeaponID string   `json:"cloneWeaponId"`
 }
 
 type JoinRoomRequest struct {
@@ -304,4 +312,68 @@ type AnalyticsSummaryResponse struct {
 	AdFreeCardOwners     int                 `json:"adFreeCardOwners"`
 	TravelPassOwners     int                 `json:"travelPassOwners"`
 	Events               []AnalyticsCountRow `json:"events"`
+}
+
+// --- 免费 PvE 炼器台（0 付费数值、永不掉级、保底必成、PvP 自动拉平） ---
+
+type ForgeEnhanceRequest struct {
+	PlayerID  string `json:"playerId"`
+	SlotIndex int    `json:"slotIndex"` // 0=头冠, 1=道袍, 2=佩玉, 3=法器
+}
+
+type ForgeEnhanceResponse struct {
+	Ok            bool          `json:"ok"`
+	SlotIndex     int           `json:"slotIndex"`
+	Succeeded     bool          `json:"succeeded"`
+	PityTriggered bool          `json:"pityTriggered"`
+	NewTier       int           `json:"newTier"`
+	NewTierName   string        `json:"newTierName"`
+	ForgePity     int           `json:"forgePity"`
+	EssenceSpent  int           `json:"essenceSpent"`
+	EssenceLeft   int           `json:"essenceLeft"`
+	PveOnlyNotice string        `json:"pveOnlyNotice"`
+	Profile       PlayerProfile `json:"profile"`
+}
+
+// --- 零加肝周常五行词缀与娱乐轮换信息 ---
+
+type RotationInfoResponse struct {
+	Ok                bool   `json:"ok"`
+	WeekIndex         int    `json:"weekIndex"`
+	WeeklyAffixID     string `json:"weeklyAffixId"`
+	WeeklyAffixTitle  string `json:"weeklyAffixTitle"`
+	WeeklyAffixDesc   string `json:"weeklyAffixDesc"`
+	FeaturedMode      string `json:"featuredMode"` // "skill_clone" | "guard_furnace" | "polarity_doufa"
+	FeaturedModeTitle string `json:"featuredModeTitle"`
+	FeaturedModeDesc  string `json:"featuredModeDesc"`
+	CloneWeaponID     string `json:"cloneWeaponId"`
+	CloneWeaponTitle  string `json:"cloneWeaponTitle"`
+}
+
+// --- 一键快速匹配队列（散人 + 小队不可拆混排，动态扩窗兜底不卡死） ---
+
+type MatchmakingEnqueueRequest struct {
+	PlayerID    string `json:"playerId"`
+	Mode        string `json:"mode"` // "coop" | "duel_1v1" | "doufa" | "skill_clone" | "guard_furnace" | "polarity_doufa"
+	HeroID      string `json:"heroId"`
+	FormationID string `json:"formationId"`
+	RoomID      string `json:"roomId"` // 可选：整支开黑小队作为不可拆单位入队
+}
+
+type MatchmakingCancelRequest struct {
+	PlayerID string `json:"playerId"`
+}
+
+type MatchmakingStatusResponse struct {
+	Ok            bool   `json:"ok"`
+	Status        string `json:"status"` // "idle" | "queued" | "matched"
+	Mode          string `json:"mode"`
+	WaitedSec     int    `json:"waitedSec"`
+	QueuedPlayers int    `json:"queuedPlayers"`
+	TargetPlayers int    `json:"targetPlayers"`
+	RoomID        string `json:"roomId"`
+	MatchID       string `json:"matchId"`
+	BattleTicket  string `json:"battleTicket"`
+	BattleWsUrl   string `json:"battleWsUrl"`
+	Message       string `json:"message"`
 }

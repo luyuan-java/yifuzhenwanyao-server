@@ -52,6 +52,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/rooms/start", s.handleStartRoom)
 	mux.HandleFunc("/api/v1/rooms/reconnect-ticket", s.handleReconnectTicket)
 	mux.HandleFunc("/api/v1/rooms/", s.handleGetRoom)
+	mux.HandleFunc("/api/v1/rotation/current", s.handleCurrentRotation)
+	mux.HandleFunc("/api/v1/forge/enhance", s.handleForgeEnhance)
+	mux.HandleFunc("/api/v1/matchmaking/enqueue", s.handleMatchmakingEnqueue)
+	mux.HandleFunc("/api/v1/matchmaking/cancel", s.handleMatchmakingCancel)
+	mux.HandleFunc("/api/v1/matchmaking/status", s.handleMatchmakingStatus)
 	mux.HandleFunc("/api/v1/battle/settle", s.handleSettlementCallback)
 	return s.withCORS(mux)
 }
@@ -341,6 +346,64 @@ func (s *Server) handleReconnectTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleCurrentRotation(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.GetCurrentRotation(time.Now()))
+}
+
+func (s *Server) handleForgeEnhance(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.ForgeEnhanceRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.EnhanceForge(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleMatchmakingEnqueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.MatchmakingEnqueueRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.EnqueueMatchmaking(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleMatchmakingCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.MatchmakingCancelRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.svc.CancelMatchmaking(req.PlayerID))
+}
+
+func (s *Server) handleMatchmakingStatus(w http.ResponseWriter, r *http.Request) {
+	playerID := r.URL.Query().Get("playerId")
+	writeJSON(w, http.StatusOK, s.svc.GetMatchmakingStatus(playerID, time.Now()))
 }
 
 func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request) {

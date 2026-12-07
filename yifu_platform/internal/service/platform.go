@@ -48,6 +48,8 @@ type PlatformService struct {
 	orders            []domain.OrderRecord
 	processedReceipts map[string]string
 	analyticsCounts   map[string]int
+	mmQueues          map[string][]*mmUnit
+	mmMatched         map[string]mmMatchedGrant
 	seq               int64
 }
 
@@ -87,6 +89,8 @@ func NewPlatformService(cfg Config) (*PlatformService, error) {
 		orders:            []domain.OrderRecord{},
 		processedReceipts: make(map[string]string),
 		analyticsCounts:   make(map[string]int),
+		mmQueues:          make(map[string][]*mmUnit),
+		mmMatched:         make(map[string]mmMatchedGrant),
 	}
 	if st, err := fs.Load(); err != nil {
 		return nil, fmt.Errorf("load persisted platform state: %w", err)
@@ -160,6 +164,8 @@ func (s *PlatformService) Login(req domain.LoginRequest) domain.LoginResponse {
 			ClaimedFreeLevels: []int{},
 			ClaimedPaidLevels: []int{},
 			OwnedItemIDs:      []string{},
+			ForgeTiers:        []int{0, 0, 0, 0},
+			ForgeEssence:      80, // 新手初始免费 PvE 炼器灵粹（仅 PvE 生效，绝不付费出售）
 		}
 		s.players[playerID] = p
 	} else {
@@ -647,17 +653,22 @@ func (s *PlatformService) CreateRoom(req domain.CreateRoomRequest) (domain.RoomV
 		maxP = 1
 	case "duel_1v1": // 1v1 好友演武
 		maxP = 2
-	case "doufa": // 2v2~5v5 镇妖斗法（PvPvE）
+	case "doufa", "polarity_doufa": // 2v2~5v5 镇妖斗法 / 阴阳易势斗法
 		if req.MaxPlayers < 2 || req.MaxPlayers > 10 {
 			maxP = 10
 		} else {
 			maxP = req.MaxPlayers
 		}
-	case "coop", "endless":
+	case "coop", "endless", "skill_clone", "guard_furnace":
 	default:
 		return domain.RoomView{}, errors.New("unsupported room mode")
 	}
 
+	rot := s.GetCurrentRotation(time.Now())
+	cloneWeapon := req.CloneWeaponID
+	if mode == "skill_clone" && cloneWeapon == "" {
+		cloneWeapon = rot.CloneWeaponID
+	}
 	s.seq++
 	roomID := fmt.Sprintf("room_%d_%s", s.seq, randomHex(3))
 	roomCode := strings.ToUpper(randomHex(3))
@@ -669,6 +680,9 @@ func (s *PlatformService) CreateRoom(req domain.CreateRoomRequest) (domain.RoomV
 		MaxPlayers:             maxP,
 		Status:                 "waiting",
 		Affixes:                append([]string(nil), req.Affixes...),
+		FormationID:            req.FormationID,
+		WeeklyAffixID:          rot.WeeklyAffixID,
+		CloneWeaponID:          cloneWeapon,
 		SharedRoomThemeID:      "theme_daoist_courtyard_default",
 		SharedThemeCombatBonus: 0,
 		Members: []domain.RoomMember{
@@ -752,7 +766,7 @@ func (s *PlatformService) StartRoom(req domain.StartRoomRequest) (domain.StartRo
 		s.mu.Unlock()
 		return domain.StartRoomResponse{}, errors.New("only room host can start match")
 	}
-	if (room.Mode == "duel_1v1" || room.Mode == "doufa") && len(room.Members) < 2 {
+	if (room.Mode == "duel_1v1" || room.Mode == "doufa" || room.Mode == "polarity_doufa") && len(room.Members) < 2 {
 		s.mu.Unlock()
 		return domain.StartRoomResponse{}, errors.New("pvp modes need at least 2 players")
 	}
@@ -763,8 +777,10 @@ func (s *PlatformService) StartRoom(req domain.StartRoomRequest) (domain.StartRo
 	room.Status = "in_battle"
 
 	expectedIDs := make([]string, 0, len(room.Members))
+	forgeLevels := make(map[string]int, len(room.Members))
 	for _, m := range room.Members {
 		expectedIDs = append(expectedIDs, m.PlayerID)
+		forgeLevels[m.PlayerID] = sumForgeTiers(s.players[m.PlayerID])
 	}
 	snapshotRoom := cloneRoom(room)
 	s.mu.Unlock()
@@ -776,6 +792,9 @@ func (s *PlatformService) StartRoom(req domain.StartRoomRequest) (domain.StartRo
 		"mode":                snapshotRoom.Mode,
 		"maxPlayers":          snapshotRoom.MaxPlayers,
 		"affixes":             snapshotRoom.Affixes,
+		"formationId":         snapshotRoom.FormationID,
+		"weeklyAffixId":       snapshotRoom.WeeklyAffixID,
+		"cloneWeaponId":       snapshotRoom.CloneWeaponID,
 		"roomThemeId":         snapshotRoom.SharedRoomThemeID,
 		"sharedByPlayerId":    snapshotRoom.SharedByPlayerID,
 		"platformCallbackUrl": strings.TrimRight(s.cfg.PlatformPublicBaseURL, "/") + "/api/v1/battle/settle",
@@ -815,6 +834,7 @@ func (s *PlatformService) StartRoom(req domain.StartRoomRequest) (domain.StartRo
 			SharedByPlayerID: snapshotRoom.SharedByPlayerID,
 			Affixes:          snapshotRoom.Affixes,
 			IsReconnect:      false,
+			PveForgeLevel:    forgeLevels[m.PlayerID],
 			CombatBonus:      0,
 			IssuedAtUnix:     now.Unix(),
 			ExpiresAtUnix:    now.Add(2 * time.Hour).Unix(),
@@ -869,6 +889,7 @@ func (s *PlatformService) IssueReconnectTicket(req domain.ReconnectTicketRequest
 		SharedByPlayerID: room.SharedByPlayerID,
 		Affixes:          room.Affixes,
 		IsReconnect:      true,
+		PveForgeLevel:    sumForgeTiers(s.players[member.PlayerID]),
 		CombatBonus:      0,
 		IssuedAtUnix:     now.Unix(),
 		ExpiresAtUnix:    now.Add(2 * time.Hour).Unix(),
@@ -918,6 +939,7 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 		}
 		p.TravelPassXp += row.PassXpEarned
 		p.FestiveCoins += row.FestiveCoins
+		p.ForgeEssence += 20 + req.WavesCleared*5 // 纯免费对局灵粹，绝不付费售卖
 		processed++
 	}
 	if room, ok := s.rooms[req.RoomID]; ok {
@@ -1033,6 +1055,8 @@ func cloneProfile(p *domain.PlayerProfile) domain.PlayerProfile {
 	cp.ClaimedFreeLevels = append([]int(nil), p.ClaimedFreeLevels...)
 	cp.ClaimedPaidLevels = append([]int(nil), p.ClaimedPaidLevels...)
 	cp.OwnedItemIDs = append([]string(nil), p.OwnedItemIDs...)
+	cp.ForgeTiers = make([]int, 4)
+	copy(cp.ForgeTiers, p.ForgeTiers)
 	return cp
 }
 
