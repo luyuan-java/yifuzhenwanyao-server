@@ -12,28 +12,50 @@ type LoginRequest struct {
 	Nickname      string `json:"nickname"`
 }
 
+type TravelPassProgress struct {
+	PassID            string `json:"passId"`
+	Unlocked          bool   `json:"unlocked"`
+	Xp                int    `json:"xp"`
+	ClaimedFreeLevels []int  `json:"claimedFreeLevels"`
+	ClaimedPaidLevels []int  `json:"claimedPaidLevels"`
+}
+
+type ActiveTrial struct {
+	ItemID        string `json:"itemId"`
+	Category      string `json:"category"`
+	ExpiresAtUnix int64  `json:"expiresAtUnix"`
+}
+
 type PlayerProfile struct {
-	PlayerID            string   `json:"playerId"`
-	Nickname            string   `json:"nickname"`
-	PlatformID          string   `json:"platformId"`
-	SelectedHeroID      string   `json:"selectedHeroId"`
-	EquippedSkinID      string   `json:"equippedSkinId"`
-	EquippedVfxID       string   `json:"equippedVfxId"`
-	EquippedRoomThemeID string   `json:"equippedRoomThemeId"`
-	FestiveCoins        int      `json:"festiveCoins"`
-	HasPermanentAdFree  bool     `json:"hasPermanentAdFree"`
-	TravelPassUnlocked  bool     `json:"travelPassUnlocked"`
-	TravelPassXp        int      `json:"travelPassXp"`
-	ClaimedFreeLevels   []int    `json:"claimedFreeLevels"`
-	ClaimedPaidLevels   []int    `json:"claimedPaidLevels"`
-	OwnedItemIDs        []string `json:"ownedItemIds"`
-	MatchesPlayed       int      `json:"matchesPlayed"`
-	TotalKills          int      `json:"totalKills"`
-	TotalRevives        int      `json:"totalRevives"`
-	BestWave            int      `json:"bestWave"`
-	ForgeTiers          []int    `json:"forgeTiers"`   // 4 槽免费 PvE 炼器阶数（0..5），严禁付费购买
-	ForgePity           int      `json:"forgePity"`    // 炼器保底计数（满 3 次失败下次 100% 成功，永不掉级）
-	ForgeEssence        int      `json:"forgeEssence"` // 纯对局免费产出的炼器灵粹
+	PlayerID                string               `json:"playerId"`
+	Nickname                string               `json:"nickname"`
+	PlatformID              string               `json:"platformId"`
+	SelectedHeroID          string               `json:"selectedHeroId"`
+	EquippedSkinID          string               `json:"equippedSkinId"`
+	EquippedVfxID           string               `json:"equippedVfxId"`
+	EquippedRoomThemeID     string               `json:"equippedRoomThemeId"`
+	EquippedFormationSkinID string               `json:"equippedFormationSkinId"`
+	EquippedCardFrameID     string               `json:"equippedCardFrameId"`
+	FestiveCoins            int                  `json:"festiveCoins"`
+	HasPermanentAdFree      bool                 `json:"hasPermanentAdFree"`
+	TravelPassUnlocked      bool                 `json:"travelPassUnlocked"`
+	TravelPassXp            int                  `json:"travelPassXp"`
+	ClaimedFreeLevels       []int                `json:"claimedFreeLevels"`
+	ClaimedPaidLevels       []int                `json:"claimedPaidLevels"`
+	ActivePassID            string               `json:"activePassId"`
+	PassProgresses          []TravelPassProgress `json:"passProgresses"`
+	OwnedItemIDs            []string             `json:"ownedItemIds"`
+	TrialUsedItemIDs        []string             `json:"trialUsedItemIds"`
+	ActiveTrials            []ActiveTrial        `json:"activeTrials"`
+	MatchesPlayed           int                  `json:"matchesPlayed"`
+	TotalKills              int                  `json:"totalKills"`
+	TotalRevives            int                  `json:"totalRevives"`
+	BestWave                int                  `json:"bestWave"`
+	ForgeTiers              []int                `json:"forgeTiers"`   // 4 槽免费 PvE 炼器阶数（0..5），严禁付费购买
+	ForgePity               int                  `json:"forgePity"`    // 炼器保底计数（满 3 次失败下次 100% 成功，永不掉级）
+	ForgeEssence            int                  `json:"forgeEssence"` // 纯对局免费产出的炼器灵粹
+	WeeklyCelebrationWeek   int                  `json:"weeklyCelebrationWeek"`
+	WeeklyCelebrationCoins  int                  `json:"weeklyCelebrationCoins"` // 周领庆典沾喜气上限 300 币，UTC+8 周一 05:00 重置
 }
 
 type LoginResponse struct {
@@ -56,16 +78,20 @@ type ShopCatalogResponse struct {
 }
 
 type PurchaseRequest struct {
-	PlayerID       string `json:"playerId"`
-	ItemID         string `json:"itemId"`
-	PayWithCoins   bool   `json:"payWithCoins"`
-	PlatformReceipt string `json:"platformReceipt"`
+	PlayerID              string `json:"playerId"`
+	ItemID                string `json:"itemId"`
+	PayWithCoins          bool   `json:"payWithCoins"`
+	PlatformReceipt       string `json:"platformReceipt"`
+	ExpectedPriceCoins    int    `json:"expectedPriceCoins"`    // 可选报价防呆：>0 时服务端校验与当前缺口折算价一致
+	ExpectedPriceCentsCNY int    `json:"expectedPriceCentsCny"` // 可选报价防呆：>0 时服务端校验与当前缺口折算价一致
 }
 
 type PurchaseResponse struct {
 	Ok                 bool          `json:"ok"`
 	PurchasedItemID    string        `json:"purchasedItemId"`
 	GrantedItemIDs     []string      `json:"grantedItemIds"`
+	PaidAmountCoins    int           `json:"paidAmountCoins"`
+	PaidAmountCentsCNY int           `json:"paidAmountCentsCny"`
 	CombatBonusGranted int           `json:"combatBonusGranted"` // 恒为 0
 	Profile            PlayerProfile `json:"profile"`
 }
@@ -92,10 +118,26 @@ type GiftResponse struct {
 	SenderCoinsLeft int      `json:"senderCoinsLeft"`
 }
 
+type TravelPassBookView struct {
+	PassID            string `json:"passId"`
+	Title             string `json:"title"`
+	Subtitle          string `json:"subtitle"`
+	PriceCentsCNY     int    `json:"priceCentsCny"`
+	MaxXp             int    `json:"maxXp"`
+	CurrentXp         int    `json:"currentXp"`
+	Unlocked          bool   `json:"unlocked"`
+	Active            bool   `json:"active"`
+	NeverExpires      bool   `json:"neverExpires"`
+	ClaimableCount    int    `json:"claimableCount"`
+}
+
 type TravelPassStatusResponse struct {
 	Ok                bool                    `json:"ok"`
 	PassID            string                  `json:"passId"`
+	ActivePassID      string                  `json:"activePassId"`
 	Title             string                  `json:"title"`
+	PriceCentsCNY     int                     `json:"priceCentsCny"`
+	MaxXp             int                     `json:"maxXp"`
 	NeverExpires      bool                    `json:"neverExpires"`
 	ExpiresAtUnix     int64                   `json:"expiresAtUnix"` // 恒为 0
 	Unlocked          bool                    `json:"unlocked"`
@@ -103,12 +145,35 @@ type TravelPassStatusResponse struct {
 	ClaimedFreeLevels []int                   `json:"claimedFreeLevels"`
 	ClaimedPaidLevels []int                   `json:"claimedPaidLevels"`
 	Tiers             []monetization.PassTier `json:"tiers"`
+	Books             []TravelPassBookView    `json:"books"`
+}
+
+type SelectPassRequest struct {
+	PlayerID string `json:"playerId"`
+	PassID   string `json:"passId"`
 }
 
 type ClaimPassRequest struct {
+	PlayerID  string `json:"playerId"`
+	PassID    string `json:"passId"` // 可选：为空时默认取当前在研手记
+	Level     int    `json:"level"`
+	PaidTrack bool   `json:"paidTrack"`
+}
+
+type StartTrialRequest struct {
 	PlayerID string `json:"playerId"`
-	Level    int    `json:"level"`
-	PaidTrack bool  `json:"paidTrack"`
+	ItemID   string `json:"itemId"`
+}
+
+type StartTrialResponse struct {
+	Ok                 bool          `json:"ok"`
+	ItemID             string        `json:"itemId"`
+	Category           string        `json:"category"`
+	DurationSec        int           `json:"durationSec"`
+	ExpiresAtUnix      int64         `json:"expiresAtUnix"`
+	CombatBonusGranted int           `json:"combatBonusGranted"` // 恒为 0
+	Message            string        `json:"message"`
+	Profile            PlayerProfile `json:"profile"`
 }
 
 type ClaimRewardedAdRequest struct {
@@ -138,26 +203,74 @@ type RoomMember struct {
 	Ready           bool   `json:"ready"`
 }
 
+type RoomCelebration struct {
+	CelebrationID     string   `json:"celebrationId"`
+	ItemID            string   `json:"itemId"`
+	Title             string   `json:"title"`
+	CasterPlayerID    string   `json:"casterPlayerId"`
+	CasterNickname    string   `json:"casterNickname"`
+	RewardCoins       int      `json:"rewardCoins"`
+	CombatBonus       int      `json:"combatBonus"` // 恒为 0
+	CreatedAtUnix     int64    `json:"createdAtUnix"`
+	ExpiresAtUnix     int64    `json:"expiresAtUnix"`
+	ClaimedPlayerIDs  []string `json:"claimedPlayerIds"`
+}
+
+type RoomCelebrateRequest struct {
+	PlayerID        string `json:"playerId"`
+	RoomID          string `json:"roomId"`
+	ItemID          string `json:"itemId"` // "celebration_firework" | "celebration_tea_feast"
+	PayWithCoins    bool   `json:"payWithCoins"`
+	PlatformReceipt string `json:"platformReceipt"`
+}
+
+type RoomCelebrateResponse struct {
+	Ok                 bool            `json:"ok"`
+	Celebration        RoomCelebration `json:"celebration"`
+	Room               RoomView        `json:"room"`
+	CombatBonusGranted int             `json:"combatBonusGranted"` // 恒为 0
+	Message            string          `json:"message"`
+	Profile            PlayerProfile   `json:"profile"`
+}
+
+type ClaimCelebrationRequest struct {
+	PlayerID      string `json:"playerId"`
+	RoomID        string `json:"roomId"`
+	CelebrationID string `json:"celebrationId"`
+}
+
+type ClaimCelebrationResponse struct {
+	Ok                     bool          `json:"ok"`
+	CelebrationID          string        `json:"celebrationId"`
+	CoinsGranted           int           `json:"coinsGranted"`
+	WeeklyCoinsUsed        int           `json:"weeklyCoinsUsed"`
+	WeeklyCoinsCap         int           `json:"weeklyCoinsCap"`
+	CombatBonusGranted     int           `json:"combatBonusGranted"` // 恒为 0
+	Message                string        `json:"message"`
+	Profile                PlayerProfile `json:"profile"`
+}
+
 type RoomView struct {
-	RoomID                 string       `json:"roomId"`
-	RoomCode               string       `json:"roomCode"`
-	HostPlayerID           string       `json:"hostPlayerId"`
-	Mode                   string       `json:"mode"` // "coop" | "solo" | "endless" | "duel_1v1" | "doufa" | "skill_clone" | "guard_furnace" | "polarity_doufa"
-	MaxPlayers             int          `json:"maxPlayers"`
-	Status                 string       `json:"status"` // "waiting" | "in_battle" | "finished"
-	MatchID                string       `json:"matchId"`
-	Affixes                []string     `json:"affixes"`
-	FormationID            string       `json:"formationId"`
-	WeeklyAffixID          string       `json:"weeklyAffixId"`
-	CloneWeaponID          string       `json:"cloneWeaponId"`
-	SharedRoomThemeID      string       `json:"sharedRoomThemeId"`
-	SharedByPlayerID       string       `json:"sharedByPlayerId"`
-	SharedByNickname       string       `json:"sharedByNickname"`
-	SharedDlcID            string       `json:"sharedDlcId"`
-	SharedDlcByPlayerID    string       `json:"sharedDlcByPlayerId"`
-	SharedDlcByNickname    string       `json:"sharedDlcByNickname"`
-	SharedThemeCombatBonus int          `json:"sharedThemeCombatBonus"` // 恒为 0
-	Members                []RoomMember `json:"members"`
+	RoomID                 string            `json:"roomId"`
+	RoomCode               string            `json:"roomCode"`
+	HostPlayerID           string            `json:"hostPlayerId"`
+	Mode                   string            `json:"mode"` // "coop" | "solo" | "endless" | "duel_1v1" | "doufa" | "skill_clone" | "guard_furnace" | "polarity_doufa"
+	MaxPlayers             int               `json:"maxPlayers"`
+	Status                 string            `json:"status"` // "waiting" | "in_battle" | "finished"
+	MatchID                string            `json:"matchId"`
+	Affixes                []string          `json:"affixes"`
+	FormationID            string            `json:"formationId"`
+	WeeklyAffixID          string            `json:"weeklyAffixId"`
+	CloneWeaponID          string            `json:"cloneWeaponId"`
+	SharedRoomThemeID      string            `json:"sharedRoomThemeId"`
+	SharedByPlayerID       string            `json:"sharedByPlayerId"`
+	SharedByNickname       string            `json:"sharedByNickname"`
+	SharedDlcID            string            `json:"sharedDlcId"`
+	SharedDlcByPlayerID    string            `json:"sharedDlcByPlayerId"`
+	SharedDlcByNickname    string            `json:"sharedDlcByNickname"`
+	SharedThemeCombatBonus int               `json:"sharedThemeCombatBonus"` // 恒为 0
+	Members                []RoomMember      `json:"members"`
+	Celebrations           []RoomCelebration `json:"celebrations"`
 }
 
 type CreateRoomRequest struct {

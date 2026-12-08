@@ -460,6 +460,224 @@ func TestRotationForgeAndQuickMatchmakingWithIndivisibleParty(t *testing.T) {
 	}
 }
 
+func TestTravelPassBookshelfCompleteSetTrialAndCelebration(t *testing.T) {
+	items := monetization.DefaultCatalog()
+	books := monetization.DefaultTravelPassBooks()
+	if err := monetization.ValidatePassBooks(items, books); err != nil {
+		t.Fatalf("default pass books failed validation: %v", err)
+	}
+	if len(books) < 3 {
+		t.Fatalf("expected at least 3 never-expiring travel pass books, got %d", len(books))
+	}
+
+	secret := "rev-test-secret"
+	battleMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer battleMock.Close()
+
+	dataPath := t.TempDir() + "/rev_state.json"
+	svc, err := service.NewPlatformService(service.Config{
+		BattleHTTPBaseURL:     battleMock.URL,
+		BattleWSBaseURL:       "ws://battle.local",
+		PlatformPublicBaseURL: "http://platform.local",
+		SharedSecret:          secret,
+		DataFilePath:          dataPath,
+	})
+	if err != nil {
+		t.Fatalf("init svc: %v", err)
+	}
+	ts := httptest.NewServer(httpapi.NewServer(svc, secret, "*").Handler())
+	defer ts.Close()
+
+	l1 := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "steam", DeviceID: "rev_p1", Nickname: "书架道友",
+	})
+	l2 := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "wechat_minigame", DeviceID: "rev_p2", Nickname: "试穿队友",
+	})
+	p1, p2 := l1.Profile.PlayerID, l2.Profile.PlayerID
+
+	// 1. 多卷永不过期游历手记书架：单本加点（不同时刷多本）+ 满级自动顺延下一本
+	_ = svc.HandleSettlementCallback(domain.SettlementCallbackRequest{
+		MatchID: "m_book_1", Result: "victory", WavesCleared: 6,
+		Players: []domain.PlayerSettlementRow{{PlayerID: p1, PassXpEarned: 500, FestiveCoins: 200}},
+	})
+	sel2 := postJSON[domain.TravelPassStatusResponse](t, ts.URL+"/api/v1/pass/select", domain.SelectPassRequest{
+		PlayerID: p1, PassID: "travel_pass_wuyue_v2",
+	})
+	if !sel2.Ok || sel2.ActivePassID != "travel_pass_wuyue_v2" || sel2.CurrentXp != 0 || len(sel2.Books) != 3 {
+		t.Fatalf("unexpected bookshelf select response: %+v", sel2)
+	}
+	if sel2.Books[0].CurrentXp != 500 || sel2.Books[1].CurrentXp != 0 || sel2.Books[2].CurrentXp != 0 {
+		t.Fatalf("xp must only credit active book without double-crediting others: %+v", sel2.Books)
+	}
+	// 注入 1000 XP 到第 2 卷（上限 920），溢出 80 XP 必须自动顺延到第 3 卷
+	_ = svc.HandleSettlementCallback(domain.SettlementCallbackRequest{
+		MatchID: "m_book_2", Result: "victory", WavesCleared: 8,
+		Players: []domain.PlayerSettlementRow{{PlayerID: p1, PassXpEarned: 1000, FestiveCoins: 200}},
+	})
+	stResp, err := http.Get(ts.URL + "/api/v1/pass/status?playerId=" + p1 + "&passId=travel_pass_wuyue_v2")
+	if err != nil {
+		t.Fatalf("get pass status: %v", err)
+	}
+	var st2 domain.TravelPassStatusResponse
+	_ = json.NewDecoder(stResp.Body).Decode(&st2)
+	_ = stResp.Body.Close()
+	if st2.CurrentXp != 920 || st2.ActivePassID != "travel_pass_classics_v3" || st2.Books[2].CurrentXp != 80 {
+		t.Fatalf("expected book 2 capped at 920 and 80 xp rolled into book 3, got %+v", st2)
+	}
+	// 解锁第 2 卷并领 Lv.5 典藏（获得聚宝仙茶全队庭院主题）
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: p1, ItemID: "travel_pass_wuyue_v2", PayWithCoins: false,
+	})
+	_ = postJSON[map[string]any](t, ts.URL+"/api/v1/pass/claim", domain.ClaimPassRequest{
+		PlayerID: p1, PassID: "travel_pass_wuyue_v2", Level: 5, PaidTrack: true,
+	})
+
+	// 2. Steam 式套装按缺口自动折算补齐包 + 报价防呆 + 集齐拦截
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: p1, ItemID: "vfx_talisman_golden_ingot", PayWithCoins: false,
+	})
+	catResp, err := http.Get(ts.URL + "/api/v1/shop/catalog?playerId=" + p1)
+	if err != nil {
+		t.Fatalf("get catalog: %v", err)
+	}
+	var cat domain.ShopCatalogResponse
+	_ = json.NewDecoder(catResp.Body).Decode(&cat)
+	_ = catResp.Body.Close()
+	var trio *monetization.CatalogItem
+	for i := range cat.Items {
+		if cat.Items[i].ItemID == "bundle_vfx_trio" {
+			trio = &cat.Items[i]
+			break
+		}
+	}
+	if trio == nil || trio.OwnedInBundleCount != 1 || len(trio.MissingItemIDs) != 2 || trio.EffectivePriceCentsCNY != 1575 {
+		t.Fatalf("expected prorated bundle_vfx_trio 1575 cents for 2 missing items, got %+v", trio)
+	}
+	// 传旧原价 2200 必须被报价防呆拦截
+	staleBody, _ := json.Marshal(domain.PurchaseRequest{
+		PlayerID: p1, ItemID: "bundle_vfx_trio", PayWithCoins: false, ExpectedPriceCentsCNY: 2200,
+	})
+	staleResp, err := http.Post(ts.URL+"/api/v1/shop/purchase", "application/json", bytes.NewReader(staleBody))
+	if err != nil || staleResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected stale bundle quote rejected 400, err=%v resp=%v", err, staleResp)
+	}
+	_ = staleResp.Body.Close()
+	// 按正确折算价 1575 补齐成功，再买一次已集齐包必须拒绝
+	buyTrio := postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: p1, ItemID: "bundle_vfx_trio", PayWithCoins: false, ExpectedPriceCentsCNY: 1575,
+	})
+	if !buyTrio.Ok || buyTrio.PaidAmountCentsCNY != 1575 || buyTrio.CombatBonusGranted != 0 {
+		t.Fatalf("unexpected prorated bundle buy response: %+v", buyTrio)
+	}
+	dupBundleBody, _ := json.Marshal(domain.PurchaseRequest{PlayerID: p1, ItemID: "bundle_vfx_trio", PayWithCoins: false})
+	dupBundleResp, err := http.Post(ts.URL+"/api/v1/shop/purchase", "application/json", bytes.NewReader(dupBundleBody))
+	if err != nil || dupBundleResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected completed bundle re-buy rejected 400, err=%v resp=%v", err, dupBundleResp)
+	}
+	_ = dupBundleResp.Body.Close()
+
+	// 3. 1 小时免费试穿种草：不进 ownedItemIds、同件仅限 1 次、进房立即全队共享且写入战斗票据
+	tr := postJSON[domain.StartTrialResponse](t, ts.URL+"/api/v1/shop/trial", domain.StartTrialRequest{
+		PlayerID: p2, ItemID: "theme_immortal_tea_pavilion",
+	})
+	if !tr.Ok || tr.DurationSec != 3600 || tr.CombatBonusGranted != 0 {
+		t.Fatalf("unexpected trial response: %+v", tr)
+	}
+	for _, id := range tr.Profile.OwnedItemIDs {
+		if id == "theme_immortal_tea_pavilion" {
+			t.Fatalf("trial item must never be added to ownedItemIds")
+		}
+	}
+	tr2Body, _ := json.Marshal(domain.StartTrialRequest{PlayerID: p2, ItemID: "theme_immortal_tea_pavilion"})
+	tr2Resp, err := http.Post(ts.URL+"/api/v1/shop/trial", "application/json", bytes.NewReader(tr2Body))
+	if err != nil || tr2Resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected second trial on same item rejected 400, err=%v resp=%v", err, tr2Resp)
+	}
+	_ = tr2Resp.Body.Close()
+
+	rm := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{
+		PlayerID: p2, Mode: "coop", MaxPlayers: 5, HeroID: "hero_lingyi",
+	})
+	if rm.Room.SharedRoomThemeID != "theme_immortal_tea_pavilion" || rm.Room.SharedThemeCombatBonus != 0 {
+		t.Fatalf("expected active trial room theme shared in room, got %+v", rm.Room)
+	}
+	_ = postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/join", domain.JoinRoomRequest{
+		PlayerID: p1, RoomCode: rm.Room.RoomCode, HeroID: "hero_daotong",
+	})
+
+	// 4. 开黑同乐礼炮：燃放 + 队友沾喜气幂等领取 + 同房最多 3 场防刷屏 + 周 300 币软顶
+	cast1 := postJSON[domain.RoomCelebrateResponse](t, ts.URL+"/api/v1/rooms/celebrate", domain.RoomCelebrateRequest{
+		PlayerID: p1, RoomID: rm.Room.RoomID, ItemID: "celebration_firework", PayWithCoins: true,
+	})
+	if !cast1.Ok || cast1.CombatBonusGranted != 0 || cast1.Celebration.RewardCoins != 35 {
+		t.Fatalf("unexpected celebration cast: %+v", cast1)
+	}
+	claim1 := postJSON[domain.ClaimCelebrationResponse](t, ts.URL+"/api/v1/rooms/celebrate/claim", domain.ClaimCelebrationRequest{
+		PlayerID: p2, RoomID: rm.Room.RoomID, CelebrationID: cast1.Celebration.CelebrationID,
+	})
+	if !claim1.Ok || claim1.CoinsGranted != 35 || claim1.WeeklyCoinsUsed != 35 || claim1.WeeklyCoinsCap != 300 {
+		t.Fatalf("unexpected celebration claim: %+v", claim1)
+	}
+	// 同一庆典重复领取必须拒回
+	dupClaimBody, _ := json.Marshal(domain.ClaimCelebrationRequest{
+		PlayerID: p2, RoomID: rm.Room.RoomID, CelebrationID: cast1.Celebration.CelebrationID,
+	})
+	dupClaimResp, err := http.Post(ts.URL+"/api/v1/rooms/celebrate/claim", "application/json", bytes.NewReader(dupClaimBody))
+	if err != nil || dupClaimResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected duplicate celebration claim rejected 400, err=%v resp=%v", err, dupClaimResp)
+	}
+	_ = dupClaimResp.Body.Close()
+	// 同房再放 2 场凑满 3 场，第 4 场必须被防刷屏上限拒回
+	_ = postJSON[domain.RoomCelebrateResponse](t, ts.URL+"/api/v1/rooms/celebrate", domain.RoomCelebrateRequest{
+		PlayerID: p1, RoomID: rm.Room.RoomID, ItemID: "celebration_tea_feast", PayWithCoins: false, PlatformReceipt: "cel_r2",
+	})
+	_ = postJSON[domain.RoomCelebrateResponse](t, ts.URL+"/api/v1/rooms/celebrate", domain.RoomCelebrateRequest{
+		PlayerID: p1, RoomID: rm.Room.RoomID, ItemID: "celebration_tea_feast", PayWithCoins: false, PlatformReceipt: "cel_r3",
+	})
+	overflowCelBody, _ := json.Marshal(domain.RoomCelebrateRequest{
+		PlayerID: p1, RoomID: rm.Room.RoomID, ItemID: "celebration_firework", PayWithCoins: false, PlatformReceipt: "cel_r4",
+	})
+	overflowCelResp, err := http.Post(ts.URL+"/api/v1/rooms/celebrate", "application/json", bytes.NewReader(overflowCelBody))
+	if err != nil || overflowCelResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 4th concurrent room celebration rejected 400, err=%v resp=%v", err, overflowCelResp)
+	}
+	_ = overflowCelResp.Body.Close()
+
+	// 验证周 300 灵币软上限：p2 已领 35，跨房连续再领 5 次 70 币仙茶席，最终每周实得严格封顶 300 币
+	now := time.Now()
+	totalAfter := claim1.WeeklyCoinsUsed
+	for i := 0; i < 5; i++ {
+		rExtra, err := svc.CreateRoom(domain.CreateRoomRequest{PlayerID: p1, Mode: "coop", MaxPlayers: 5})
+		if err != nil {
+			t.Fatalf("create extra room: %v", err)
+		}
+		_, _ = svc.JoinRoom(domain.JoinRoomRequest{PlayerID: p2, RoomCode: rExtra.RoomCode})
+		cExtra, err := svc.CastRoomCelebration(domain.RoomCelebrateRequest{
+			PlayerID: p1, RoomID: rExtra.RoomID, ItemID: "celebration_tea_feast", PayWithCoins: false,
+		}, now)
+		if err != nil {
+			t.Fatalf("cast extra tea feast: %v", err)
+		}
+		cl, err := svc.ClaimRoomCelebration(domain.ClaimCelebrationRequest{
+			PlayerID: p2, RoomID: rExtra.RoomID, CelebrationID: cExtra.Celebration.CelebrationID,
+		}, now)
+		if err != nil {
+			t.Fatalf("claim extra tea feast: %v", err)
+		}
+		totalAfter = cl.WeeklyCoinsUsed
+		if i == 4 && cl.CoinsGranted != 0 {
+			t.Fatalf("expected 0 coins granted once weekly 300 cap reached, got %+v", cl)
+		}
+	}
+	if totalAfter != 300 {
+		t.Fatalf("expected weekly celebration cap enforced at 300, got %d", totalAfter)
+	}
+}
+
 func postJSON[T any](t *testing.T, url string, payload any) T {
 	t.Helper()
 	b, _ := json.Marshal(payload)

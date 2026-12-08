@@ -40,22 +40,40 @@ type PlatformMonetizationPolicy struct {
 
 // CatalogItem 明码标价 0 数值商品项（严禁任何战斗数值加成与概率抽卡）。
 type CatalogItem struct {
-	ItemID            string   `json:"itemId"`
-	Title             string   `json:"title"`
-	Description       string   `json:"description"`
-	Category          string   `json:"category"` // "hero_skin" | "vfx_skin" | "room_theme" | "banner" | "mvp_pose" | "avatar_frame" | "title" | "chat_bubble" | "emote_pack" | "bundle" | "perm_ad_free_card" | "travel_pass" | "dlc_pack"
-	PreviewSpriteID   string   `json:"previewSpriteId"`
-	PriceCoins        int      `json:"priceCoins"`      // 可靠正常游玩获得的招财灵币直接兑换（0表示现金直购项）
-	PriceCentsCNY     int      `json:"priceCentsCny"`   // 明码标价人民币分（如 1800 = 18元）
-	BundleItemIDs     []string `json:"bundleItemIds"`   // 组合包展开项
-	SupportsGifting   bool     `json:"supportsGifting"` // 支持好友赠礼裂变
-	SharesWithSquad   bool     `json:"sharesWithSquad"` // 房间/共鸣主题一人拥有全队共享视觉
-	CombatBonus       int      `json:"combatBonus"`     // 硬红线：必须恒为 0
-	AttackBonus       int      `json:"attackBonus"`     // 硬红线：必须恒为 0
-	HpBonus           int      `json:"hpBonus"`         // 硬红线：必须恒为 0
-	SpeedBonus        int      `json:"speedBonus"`      // 硬红线：必须恒为 0
-	IsGacha           bool     `json:"isGacha"`         // 硬红线：必须恒为 false
-	NeverExpires      bool     `json:"neverExpires"`
+	ItemID                 string   `json:"itemId"`
+	Title                  string   `json:"title"`
+	Description            string   `json:"description"`
+	Category               string   `json:"category"` // "hero_skin" | "vfx_skin" | "room_theme" | "formation_skin" | "card_frame" | "banner" | "mvp_pose" | "avatar_frame" | "title" | "chat_bubble" | "emote_pack" | "celebration" | "bundle" | "perm_ad_free_card" | "travel_pass" | "dlc_pack"
+	PreviewSpriteID        string   `json:"previewSpriteId"`
+	PriceCoins             int      `json:"priceCoins"`             // 可靠正常游玩获得的招财灵币直接兑换（0表示现金直购项）
+	PriceCentsCNY          int      `json:"priceCentsCny"`          // 明码标价人民币分（如 1800 = 18元）
+	BundleItemIDs          []string `json:"bundleItemIds"`          // 组合包展开项
+	BundleDiscountBps      int      `json:"bundleDiscountBps"`      // 套装按缺口补齐折扣万分比（如 7000 = 7 折）
+	OwnedInBundleCount     int      `json:"ownedInBundleCount"`     // 玩家视图动态字段：套装内已拥有件数
+	EffectivePriceCoins    int      `json:"effectivePriceCoins"`    // 玩家视图动态字段：按缺口折算后的灵币价
+	EffectivePriceCentsCNY int      `json:"effectivePriceCentsCny"` // 玩家视图动态字段：按缺口折算后的人民币分
+	MissingItemIDs         []string `json:"missingItemIds"`         // 玩家视图动态字段：套装内尚未拥有的成员列表
+	SupportsGifting        bool     `json:"supportsGifting"`        // 支持好友赠礼裂变
+	SharesWithSquad        bool     `json:"sharesWithSquad"`        // 房间/共鸣主题一人拥有全队共享视觉
+	SupportsTrial          bool     `json:"supportsTrial"`          // 支持 1 小时免费试穿种草（0 数值，每件终身 1 次）
+	Consumable             bool     `json:"consumable"`             // 可复购社交气氛耗材（如全队招财礼炮/仙茶席）
+	CombatBonus            int      `json:"combatBonus"`            // 硬红线：必须恒为 0
+	AttackBonus            int      `json:"attackBonus"`            // 硬红线：必须恒为 0
+	HpBonus                int      `json:"hpBonus"`                // 硬红线：必须恒为 0
+	SpeedBonus             int      `json:"speedBonus"`             // 硬红线：必须恒为 0
+	IsGacha                bool     `json:"isGacha"`                // 硬红线：必须恒为 false
+	NeverExpires           bool     `json:"neverExpires"`
+}
+
+// PassBook 永不绝版游历手记书架分卷定义（多期接力，随时切换，0 战斗数值）。
+type PassBook struct {
+	PassID        string     `json:"passId"`
+	Title         string     `json:"title"`
+	Subtitle      string     `json:"subtitle"`
+	PriceCentsCNY int        `json:"priceCentsCny"`
+	MaxXp         int        `json:"maxXp"`
+	NeverExpires  bool       `json:"neverExpires"`
+	Tiers         []PassTier `json:"tiers"`
 }
 
 // PassTier 永不过期游历通行证节点奖励（纯外观与招财灵币，0 战斗数值）。
@@ -145,12 +163,35 @@ func DefaultCatalog() []CatalogItem {
 		},
 		{
 			ItemID:          "travel_pass_spring_v1",
-			Title:           "新春招财游历通行证（永不过期）",
+			Title:           "第1卷 · 新春招财游历手记（永不过期）",
 			Description:     "解锁后永久有效、绝不赛季清零，随时上线正常游玩即可自然累积进度领满全部道家 Q 版外观。",
 			Category:        "travel_pass",
 			PreviewSpriteID: "preserved-ui__icon_scroll",
 			PriceCoins:      0,
 			PriceCentsCNY:   1800,
+			SupportsGifting: true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "travel_pass_wuyue_v2",
+			Title:           "第2卷 · 五岳仙锋游历手记（永不过期）",
+			Description:     "书架第 2 卷永久手记：先玩后买、绝不清零，内含八卦金光阵纹、五岳灵玉名片与聚宝仙茶全队共享庭院（0 数值加成）。",
+			Category:        "travel_pass",
+			PreviewSpriteID: "preserved-ui__badge_taiji",
+			PriceCoins:      0,
+			PriceCentsCNY:   1800,
+			SupportsGifting: true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "travel_pass_classics_v3",
+			Title:           "第3卷 · 群英赏灯游历手记（永不过期）",
+			Description:     "书架第 3 卷永久手记：先玩后买、绝不清零，含桃花御剑拖尾与三套道家 Q 版新春装扮（0 数值加成）。",
+			Category:        "travel_pass",
+			PreviewSpriteID: "preserved-ui__badge_lotus",
+			PriceCoins:      0,
+			PriceCentsCNY:   1800,
+			SupportsGifting: true,
 			NeverExpires:    true,
 		},
 		{
@@ -163,6 +204,20 @@ func DefaultCatalog() []CatalogItem {
 			PriceCentsCNY:   1800,
 			SupportsGifting: true,
 			SharesWithSquad: true,
+			SupportsTrial:   true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "theme_immortal_tea_pavilion",
+			Title:           "聚宝仙茶庭院主题（全队共享）",
+			Description:     "翠竹灯笼、暖金祥云与仙茶雅阁庭院氛围皮肤。房内任一队友拥有或试穿，全队 5 人即刻共享视觉氛围（0 数值加成）。",
+			Category:        "room_theme",
+			PreviewSpriteID: "preserved-ui__icon_pavilion",
+			PriceCoins:      600,
+			PriceCentsCNY:   1800,
+			SupportsGifting: true,
+			SharesWithSquad: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -174,6 +229,7 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      450,
 			PriceCentsCNY:   1200,
 			SupportsGifting: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -185,6 +241,7 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      450,
 			PriceCentsCNY:   1200,
 			SupportsGifting: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -196,6 +253,7 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      450,
 			PriceCentsCNY:   1200,
 			SupportsGifting: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -207,6 +265,7 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      450,
 			PriceCentsCNY:   1200,
 			SupportsGifting: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -218,6 +277,7 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      450,
 			PriceCentsCNY:   1200,
 			SupportsGifting: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -229,6 +289,7 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      350,
 			PriceCentsCNY:   900,
 			SupportsGifting: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -240,6 +301,7 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      350,
 			PriceCentsCNY:   900,
 			SupportsGifting: true,
+			SupportsTrial:   true,
 			NeverExpires:    true,
 		},
 		{
@@ -251,6 +313,53 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      420,
 			PriceCentsCNY:   1200,
 			SupportsGifting: true,
+			SupportsTrial:   true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "formation_skin_bagua_gold",
+			Title:           "脚底阵纹 · 八卦金光瑞纹",
+			Description:     "大厅与结算排面展示专属八卦金光阵纹装饰，低干扰高辨识度，纯视觉无数值加成。",
+			Category:        "formation_skin",
+			PreviewSpriteID: "preserved-ui__badge_compass",
+			PriceCoins:      280,
+			PriceCentsCNY:   800,
+			SupportsGifting: true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "card_frame_wuyue_jade",
+			Title:           "结算名片底纹 · 五岳灵玉笺",
+			Description:     "联机结算与开黑房名片展示翠玉祥云宣纸底纹，纯视觉无数值加成。",
+			Category:        "card_frame",
+			PreviewSpriteID: "preserved-ui__reward_crystal_tile",
+			PriceCoins:      240,
+			PriceCentsCNY:   600,
+			SupportsGifting: true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "celebration_firework",
+			Title:           "开黑同乐 · 招财红绸礼炮（请全队）",
+			Description:     "房间内燃放新春招财礼炮，全房 1~5 名道友每人可沾喜气领 +35 纯外观招财灵币（周领有上限防刷，0 数值加成）。",
+			Category:        "celebration",
+			PreviewSpriteID: "preserved-ui__reward_mooncake_tile",
+			PriceCoins:      90,
+			PriceCentsCNY:   300,
+			SharesWithSquad: true,
+			Consumable:      true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "celebration_tea_feast",
+			Title:           "开黑同乐 · 聚宝仙茶同乐席（请全队）",
+			Description:     "房间内摆开聚宝仙茶席与队友庆功，全房 1~5 名道友每人可领 +70 纯外观招财灵币（周领有上限防刷，0 数值加成）。",
+			Category:        "celebration",
+			PreviewSpriteID: "preserved-ui__reward_gourd_tile",
+			PriceCoins:      180,
+			PriceCentsCNY:   600,
+			SharesWithSquad: true,
+			Consumable:      true,
 			NeverExpires:    true,
 		},
 		{
@@ -298,30 +407,45 @@ func DefaultCatalog() []CatalogItem {
 			NeverExpires:    true,
 		},
 		{
-			ItemID:          "bundle_spring_grand_set",
-			Title:           "新春合家欢外观合集包（7 折直购）",
-			Description:     "内含招财灯会庭院主题 + 青云道童招财装 + 金元宝特效 + 喜气表情包，明码组合直购，0 数值加成。",
-			Category:        "bundle",
-			PreviewSpriteID: "branding__yifu-zhen-wanyao-logo-primary",
-			PriceCoins:      1100,
-			PriceCentsCNY:   2800,
-			BundleItemIDs:   []string{"theme_spring_golden_courtyard", "skin_daotong_spring_gold", "vfx_talisman_golden_ingot", "emote_pack_spring_coop"},
-			SupportsGifting: true,
-			SharesWithSquad: true,
-			NeverExpires:    true,
+			ItemID:            "bundle_spring_grand_set",
+			Title:             "新春合家欢补齐合集包（按缺口 7 折）",
+			Description:       "内含招财灯会庭院主题 + 青云道童招财装 + 金元宝特效 + 喜气表情包，已拥有部分自动抵扣仅付差价，0 数值加成。",
+			Category:          "bundle",
+			PreviewSpriteID:   "branding__yifu-zhen-wanyao-logo-primary",
+			PriceCoins:        1100,
+			PriceCentsCNY:     2800,
+			BundleItemIDs:     []string{"theme_spring_golden_courtyard", "skin_daotong_spring_gold", "vfx_talisman_golden_ingot", "emote_pack_spring_coop"},
+			BundleDiscountBps: 7000,
+			SupportsGifting:   true,
+			SharesWithSquad:   true,
+			NeverExpires:      true,
 		},
 		{
-			ItemID:          "bundle_five_blessings_coop",
-			Title:           "五福临门 · 五人开黑典藏合集（65 折直购）",
-			Description:     "内含招财灯会全队主题 + 金元宝特效 + 桃花御剑特效 + 赤焰符师与玉衡剑侠新春装 + 喜气表情包，0 数值加成。",
-			Category:        "bundle",
-			PreviewSpriteID: "preserved-ui__lantern",
-			PriceCoins:      1480,
-			PriceCentsCNY:   3800,
-			BundleItemIDs:   []string{"theme_spring_golden_courtyard", "vfx_talisman_golden_ingot", "vfx_sword_peach_blossom", "skin_huofu_caishen_robe", "skin_jianxia_jade_spring", "emote_pack_spring_coop"},
-			SupportsGifting: true,
-			SharesWithSquad: true,
-			NeverExpires:    true,
+			ItemID:            "bundle_vfx_trio",
+			Title:             "万符齐辉 · 三套满屏特效补齐包（按缺口 75 折）",
+			Description:       "内含金元宝祥云 + 桃花御剑 + 瑞雷金龙三套满屏特效，已拥有项自动扣除不重复收费，0 数值加成。",
+			Category:          "bundle",
+			PreviewSpriteID:   "vfx_proj_golden_ingot",
+			PriceCoins:        840,
+			PriceCentsCNY:     2200,
+			BundleItemIDs:     []string{"vfx_talisman_golden_ingot", "vfx_sword_peach_blossom", "vfx_thunder_auspicious_dragon"},
+			BundleDiscountBps: 7500,
+			SupportsGifting:   true,
+			NeverExpires:      true,
+		},
+		{
+			ItemID:            "bundle_five_blessings_coop",
+			Title:             "五福临门 · 五人开黑补齐典藏（按缺口 65 折）",
+			Description:       "内含招财灯会全队主题 + 金元宝特效 + 桃花御剑特效 + 赤焰符师与玉衡剑侠新春装 + 喜气表情包，已有自动折算差价，0 数值加成。",
+			Category:          "bundle",
+			PreviewSpriteID:   "preserved-ui__lantern",
+			PriceCoins:        1480,
+			PriceCentsCNY:     3800,
+			BundleItemIDs:     []string{"theme_spring_golden_courtyard", "vfx_talisman_golden_ingot", "vfx_sword_peach_blossom", "skin_huofu_caishen_robe", "skin_jianxia_jade_spring", "emote_pack_spring_coop"},
+			BundleDiscountBps: 6500,
+			SupportsGifting:   true,
+			SharesWithSquad:   true,
+			NeverExpires:      true,
 		},
 		{
 			ItemID:          "dlc_classic_heroes_gallery",
@@ -334,17 +458,115 @@ func DefaultCatalog() []CatalogItem {
 			SharesWithSquad: true,
 			NeverExpires:    true,
 		},
+		{
+			ItemID:            "dlc_founder_archive_pack",
+			Title:             "初灯典藏全卷合集 DLC（3 卷手记 + 仙茶庭院）",
+			Description:       "透明标价一次性典藏包：解锁全部 3 卷永不过期游历手记，并附聚宝仙茶全队共享庭院与八卦金光阵纹（已有项自动折算，0 数值加成）。",
+			Category:          "dlc_pack",
+			PreviewSpriteID:   "preserved-ui__badge_compass",
+			PriceCoins:        0,
+			PriceCentsCNY:     4800,
+			BundleItemIDs:     []string{"travel_pass_spring_v1", "travel_pass_wuyue_v2", "travel_pass_classics_v3", "theme_immortal_tea_pavilion", "formation_skin_bagua_gold"},
+			BundleDiscountBps: 7500,
+			SharesWithSquad:   true,
+			NeverExpires:      true,
+		},
 	}
 }
 
 func DefaultTravelPassTiers() []PassTier {
-	return []PassTier{
-		{Level: 1, RequiredXp: 100, FreeRewardTitle: "招财灵币 x60", FreeRewardCoins: 60, PaidRewardTitle: "祥云金玉头像框", PaidRewardItemID: "frame_golden_cloud"},
-		{Level: 2, RequiredXp: 240, FreeRewardTitle: "招财灵币 x80", FreeRewardCoins: 80, PaidRewardTitle: "喜气道童快捷表情包", PaidRewardItemID: "emote_pack_spring_coop"},
-		{Level: 3, RequiredXp: 420, FreeRewardTitle: "招财灵币 x100", FreeRewardCoins: 100, PaidRewardTitle: "招财进宝入场战旗", PaidRewardItemID: "banner_spring_caishen"},
-		{Level: 4, RequiredXp: 650, FreeRewardTitle: "招财灵币 x120", FreeRewardCoins: 120, PaidRewardTitle: "抱拳贺岁 MVP 动作", PaidRewardItemID: "mvp_pose_lantern_salute"},
-		{Level: 5, RequiredXp: 920, FreeRewardTitle: "金元宝符阵特效（免费可肝满）", FreeRewardItemID: "vfx_talisman_golden_ingot", PaidRewardTitle: "招财灯会全队共享庭院主题", PaidRewardItemID: "theme_spring_golden_courtyard"},
+	return DefaultTravelPassBooks()[0].Tiers
+}
+
+// DefaultTravelPassBooks 返回永不绝版多卷游历手记书架（全部永不过期、绝不清零、0 战斗数值）。
+func DefaultTravelPassBooks() []PassBook {
+	return []PassBook{
+		{
+			PassID:        "travel_pass_spring_v1",
+			Title:         "第1卷 · 新春招财游历手记（永不过期）",
+			Subtitle:      "金元宝特效 · 招财灯会全队庭院",
+			PriceCentsCNY: 1800,
+			MaxXp:         920,
+			NeverExpires:  true,
+			Tiers: []PassTier{
+				{Level: 1, RequiredXp: 100, FreeRewardTitle: "招财灵币 x60", FreeRewardCoins: 60, PaidRewardTitle: "祥云金玉头像框", PaidRewardItemID: "frame_golden_cloud"},
+				{Level: 2, RequiredXp: 240, FreeRewardTitle: "招财灵币 x80", FreeRewardCoins: 80, PaidRewardTitle: "喜气道童快捷表情包", PaidRewardItemID: "emote_pack_spring_coop"},
+				{Level: 3, RequiredXp: 420, FreeRewardTitle: "招财灵币 x100", FreeRewardCoins: 100, PaidRewardTitle: "招财进宝入场战旗", PaidRewardItemID: "banner_spring_caishen"},
+				{Level: 4, RequiredXp: 650, FreeRewardTitle: "招财灵币 x120", FreeRewardCoins: 120, PaidRewardTitle: "抱拳贺岁 MVP 动作", PaidRewardItemID: "mvp_pose_lantern_salute"},
+				{Level: 5, RequiredXp: 920, FreeRewardTitle: "金元宝符阵特效（免费可满）", FreeRewardItemID: "vfx_talisman_golden_ingot", PaidRewardTitle: "招财灯会全队共享庭院主题", PaidRewardItemID: "theme_spring_golden_courtyard"},
+			},
+		},
+		{
+			PassID:        "travel_pass_wuyue_v2",
+			Title:         "第2卷 · 五岳仙锋游历手记（永不过期）",
+			Subtitle:      "八卦金光阵纹 · 聚宝仙茶全队庭院",
+			PriceCentsCNY: 1800,
+			MaxXp:         920,
+			NeverExpires:  true,
+			Tiers: []PassTier{
+				{Level: 1, RequiredXp: 100, FreeRewardTitle: "招财灵币 x60", FreeRewardCoins: 60, PaidRewardTitle: "五岳灵玉名片底纹", PaidRewardItemID: "card_frame_wuyue_jade"},
+				{Level: 2, RequiredXp: 240, FreeRewardTitle: "招财灵币 x80", FreeRewardCoins: 80, PaidRewardTitle: "招财灵币 x120（可请全队礼炮）", PaidRewardCoins: 120},
+				{Level: 3, RequiredXp: 420, FreeRewardTitle: "招财灵币 x100", FreeRewardCoins: 100, PaidRewardTitle: "赤焰符师 · 财神纳福袍", PaidRewardItemID: "skin_huofu_caishen_robe"},
+				{Level: 4, RequiredXp: 650, FreeRewardTitle: "招财灵币 x120", FreeRewardCoins: 120, PaidRewardTitle: "八卦金光脚底阵纹", PaidRewardItemID: "formation_skin_bagua_gold"},
+				{Level: 5, RequiredXp: 920, FreeRewardTitle: "瑞雷金龙祥云特效（免费可满）", FreeRewardItemID: "vfx_thunder_auspicious_dragon", PaidRewardTitle: "聚宝仙茶全队共享庭院主题", PaidRewardItemID: "theme_immortal_tea_pavilion"},
+			},
+		},
+		{
+			PassID:        "travel_pass_classics_v3",
+			Title:         "第3卷 · 群英赏灯游历手记（永不过期）",
+			Subtitle:      "桃花御剑拖尾 · 三英雄新春装",
+			PriceCentsCNY: 1800,
+			MaxXp:         920,
+			NeverExpires:  true,
+			Tiers: []PassTier{
+				{Level: 1, RequiredXp: 100, FreeRewardTitle: "招财灵币 x60", FreeRewardCoins: 60, PaidRewardTitle: "清荷灵医 · 花灯祈福装", PaidRewardItemID: "skin_lingyi_lotus_lantern"},
+				{Level: 2, RequiredXp: 240, FreeRewardTitle: "招财灵币 x80", FreeRewardCoins: 80, PaidRewardTitle: "招财灵币 x140", PaidRewardCoins: 140},
+				{Level: 3, RequiredXp: 420, FreeRewardTitle: "招财灵币 x100", FreeRewardCoins: 100, PaidRewardTitle: "玉衡剑侠 · 翠玉贺春装", PaidRewardItemID: "skin_jianxia_jade_spring"},
+				{Level: 4, RequiredXp: 650, FreeRewardTitle: "招财灵币 x120", FreeRewardCoins: 120, PaidRewardTitle: "玄霆道人 · 瑞雷迎春装", PaidRewardItemID: "skin_leixiu_thunder_caishen"},
+				{Level: 5, RequiredXp: 920, FreeRewardTitle: "桃花御剑新春拖尾（免费可满）", FreeRewardItemID: "vfx_sword_peach_blossom", PaidRewardTitle: "招财灵币 x260（纯外观货币）", PaidRewardCoins: 260},
+			},
+		},
 	}
+}
+
+// ValidatePassBooks 校验全部多卷永不过期游历手记的 0 数值、永不过期与文案合规性。
+func ValidatePassBooks(items []CatalogItem, books []PassBook) error {
+	itemByID := make(map[string]CatalogItem, len(items))
+	for _, it := range items {
+		itemByID[it.ItemID] = it
+	}
+	seen := make(map[string]bool, len(books))
+	for _, b := range books {
+		if b.PassID == "" {
+			return errors.New("pass book missing passId")
+		}
+		if seen[b.PassID] {
+			return fmt.Errorf("duplicate pass book: %s", b.PassID)
+		}
+		seen[b.PassID] = true
+		if !b.NeverExpires {
+			return fmt.Errorf("pass book %s violates never-expiring rule", b.PassID)
+		}
+		if _, ok := itemByID[b.PassID]; !ok {
+			return fmt.Errorf("pass book %s missing matching catalog SKU", b.PassID)
+		}
+		if err := ValidateCatalog(items, b.Tiers); err != nil {
+			return err
+		}
+		for _, t := range b.Tiers {
+			if t.FreeRewardItemID != "" {
+				if _, ok := itemByID[t.FreeRewardItemID]; !ok {
+					return fmt.Errorf("pass book %s tier %d references unknown free item %s", b.PassID, t.Level, t.FreeRewardItemID)
+				}
+			}
+			if t.PaidRewardItemID != "" {
+				if _, ok := itemByID[t.PaidRewardItemID]; !ok {
+					return fmt.Errorf("pass book %s tier %d references unknown paid item %s", b.PassID, t.Level, t.PaidRewardItemID)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // ValidateCatalog 启动期与单测强制执行的“零数值 + 零抽卡 + 零拒审文案”守门函数。

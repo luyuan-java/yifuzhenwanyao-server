@@ -34,6 +34,7 @@ type PlatformService struct {
 	cfg           Config
 	catalog       []monetization.CatalogItem
 	catalogByID   map[string]monetization.CatalogItem
+	passBooks     []monetization.PassBook
 	passTiers     []monetization.PassTier
 	antiWork      monetization.AntiWorkPolicy
 	httpClient    *http.Client
@@ -55,8 +56,12 @@ type PlatformService struct {
 
 func NewPlatformService(cfg Config) (*PlatformService, error) {
 	items := monetization.DefaultCatalog()
+	books := monetization.DefaultTravelPassBooks()
 	tiers := monetization.DefaultTravelPassTiers()
 	if err := monetization.ValidateCatalog(items, tiers); err != nil {
+		return nil, err
+	}
+	if err := monetization.ValidatePassBooks(items, books); err != nil {
 		return nil, err
 	}
 	byID := make(map[string]monetization.CatalogItem, len(items))
@@ -77,6 +82,7 @@ func NewPlatformService(cfg Config) (*PlatformService, error) {
 		cfg:               cfg,
 		catalog:           items,
 		catalogByID:       byID,
+		passBooks:         books,
 		passTiers:         tiers,
 		antiWork:          monetization.DefaultAntiWorkPolicy(),
 		httpClient:        &http.Client{Timeout: 5 * time.Second},
@@ -98,6 +104,9 @@ func NewPlatformService(cfg Config) (*PlatformService, error) {
 		svc.seq = st.Seq
 		if st.Players != nil {
 			svc.players = st.Players
+			for _, p := range svc.players {
+				svc.ensurePassProgressesLocked(p)
+			}
 		}
 		if st.SettledMatch != nil {
 			svc.settledMatch = st.SettledMatch
@@ -163,7 +172,11 @@ func (s *PlatformService) Login(req domain.LoginRequest) domain.LoginResponse {
 			FestiveCoins:      120, // 新手初始纯外观体验币，0 战斗数值
 			ClaimedFreeLevels: []int{},
 			ClaimedPaidLevels: []int{},
+			ActivePassID:      s.passBooks[0].PassID,
+			PassProgresses:    []domain.TravelPassProgress{},
 			OwnedItemIDs:      []string{},
+			TrialUsedItemIDs:  []string{},
+			ActiveTrials:      []domain.ActiveTrial{},
 			ForgeTiers:        []int{0, 0, 0, 0},
 			ForgeEssence:      80, // 新手初始免费 PvE 炼器灵粹（仅 PvE 生效，绝不付费出售）
 		}
@@ -174,6 +187,8 @@ func (s *PlatformService) Login(req domain.LoginRequest) domain.LoginResponse {
 			p.Nickname = strings.TrimSpace(req.Nickname)
 		}
 	}
+	s.ensurePassProgressesLocked(p)
+	pruneExpiredTrialsLocked(p, time.Now().Unix())
 
 	sessTok := "sess_" + randomHex(12)
 	s.tokenToPlayer[sessTok] = p.PlayerID
@@ -197,6 +212,8 @@ func (s *PlatformService) GetProfile(playerID string) (domain.PlayerProfile, err
 	if !ok {
 		return domain.PlayerProfile{}, errors.New("player not found")
 	}
+	s.ensurePassProgressesLocked(p)
+	pruneExpiredTrialsLocked(p, time.Now().Unix())
 	return cloneProfile(p), nil
 }
 
@@ -206,13 +223,20 @@ func (s *PlatformService) GetShopCatalog(playerID, platformID string) (domain.Sh
 	var coins int
 	var adFree bool
 	owned := []string{}
-	if p, ok := s.players[playerID]; ok {
+	p, hasPlayer := s.players[playerID]
+	if hasPlayer {
+		s.ensurePassProgressesLocked(p)
+		pruneExpiredTrialsLocked(p, time.Now().Unix())
 		coins = p.FestiveCoins
 		adFree = p.HasPermanentAdFree
 		owned = append(owned, p.OwnedItemIDs...)
 		if platformID == "" {
 			platformID = p.PlatformID
 		}
+	}
+	quotedItems := make([]monetization.CatalogItem, 0, len(s.catalog))
+	for _, it := range s.catalog {
+		quotedItems = append(quotedItems, s.quoteCatalogItemLocked(p, it))
 	}
 	return domain.ShopCatalogResponse{
 		Ok:                 true,
@@ -221,7 +245,7 @@ func (s *PlatformService) GetShopCatalog(playerID, platformID string) (domain.Sh
 		FestiveCoins:       coins,
 		HasPermanentAdFree: adFree,
 		OwnedItemIDs:       owned,
-		Items:              append([]monetization.CatalogItem(nil), s.catalog...),
+		Items:              quotedItems,
 	}, nil
 }
 
@@ -250,25 +274,44 @@ func (s *PlatformService) Purchase(req domain.PurchaseRequest) (domain.PurchaseR
 			}, nil
 		}
 	}
+	quoted := s.quoteCatalogItemLocked(p, item)
+	if len(item.BundleItemIDs) > 0 && len(quoted.MissingItemIDs) == 0 {
+		return domain.PurchaseResponse{}, errors.New("bundle already completed")
+	}
 	if req.PayWithCoins {
-		if item.PriceCoins <= 0 {
+		if quoted.EffectivePriceCoins <= 0 {
 			return domain.PurchaseResponse{}, errors.New("item cannot be bought with coins")
 		}
-		if p.FestiveCoins < item.PriceCoins {
+		if req.ExpectedPriceCoins > 0 && req.ExpectedPriceCoins != quoted.EffectivePriceCoins {
+			return domain.PurchaseResponse{}, errors.New("bundle price changed, please refresh catalog")
+		}
+		if p.FestiveCoins < quoted.EffectivePriceCoins {
 			return domain.PurchaseResponse{}, errors.New("insufficient festive coins")
 		}
-		p.FestiveCoins -= item.PriceCoins
+		p.FestiveCoins -= quoted.EffectivePriceCoins
+	} else if req.ExpectedPriceCentsCNY > 0 && req.ExpectedPriceCentsCNY != quoted.EffectivePriceCentsCNY {
+		return domain.PurchaseResponse{}, errors.New("bundle price changed, please refresh catalog")
 	}
 
 	granted := grantItemToPlayer(p, item)
-	s.recordOrderLocked(p, item, req.PayWithCoins, req.PlatformReceipt, p.PlatformID, "paid")
+	s.ensurePassProgressesLocked(p)
+	s.recordOrderLocked(p, quoted, req.PayWithCoins, req.PlatformReceipt, p.PlatformID, "paid")
 	s.refreshPlayerRoomsLocked(p)
 	s.persistLocked()
 
+	paidCoins := 0
+	paidCents := 0
+	if req.PayWithCoins {
+		paidCoins = quoted.EffectivePriceCoins
+	} else {
+		paidCents = quoted.EffectivePriceCentsCNY
+	}
 	return domain.PurchaseResponse{
 		Ok:                 true,
 		PurchasedItemID:    item.ItemID,
 		GrantedItemIDs:     granted,
+		PaidAmountCoins:    paidCoins,
+		PaidAmountCentsCNY: paidCents,
 		CombatBonusGranted: 0,
 		Profile:            cloneProfile(p),
 	}, nil
@@ -293,15 +336,6 @@ func (s *PlatformService) VerifyPayment(req domain.VerifyPaymentRequest) (domain
 	if receipt == "" {
 		return domain.VerifyPaymentResponse{}, errors.New("receiptId is required")
 	}
-	if req.AmountCentsCNY > 0 && item.PriceCentsCNY > 0 && req.AmountCentsCNY < item.PriceCentsCNY {
-		return domain.VerifyPaymentResponse{}, errors.New("paid amount lower than catalog price")
-	}
-	if s.cfg.PaymentWebhookSecret != "" {
-		signPayload := fmt.Sprintf("%s|%s|%s|%d", req.PlayerID, req.ItemID, receipt, item.PriceCentsCNY)
-		if !ticket.VerifyBody([]byte(signPayload), req.Signature, s.cfg.PaymentWebhookSecret) {
-			return domain.VerifyPaymentResponse{}, errors.New("invalid payment webhook signature")
-		}
-	}
 	if existingOrderID, dup := s.processedReceipts[receipt]; dup {
 		var existing domain.OrderRecord
 		for i := range s.orders {
@@ -319,12 +353,27 @@ func (s *PlatformService) VerifyPayment(req domain.VerifyPaymentRequest) (domain
 			Profile:            cloneProfile(p),
 		}, nil
 	}
+	quoted := s.quoteCatalogItemLocked(p, item)
+	if len(item.BundleItemIDs) > 0 && len(quoted.MissingItemIDs) == 0 {
+		return domain.VerifyPaymentResponse{}, errors.New("bundle already completed")
+	}
+	expectedCents := quoted.EffectivePriceCentsCNY
+	if req.AmountCentsCNY > 0 && expectedCents > 0 && req.AmountCentsCNY < expectedCents {
+		return domain.VerifyPaymentResponse{}, errors.New("paid amount lower than catalog price")
+	}
+	if s.cfg.PaymentWebhookSecret != "" {
+		signPayload := fmt.Sprintf("%s|%s|%s|%d", req.PlayerID, req.ItemID, receipt, expectedCents)
+		if !ticket.VerifyBody([]byte(signPayload), req.Signature, s.cfg.PaymentWebhookSecret) {
+			return domain.VerifyPaymentResponse{}, errors.New("invalid payment webhook signature")
+		}
+	}
 	channel := strings.TrimSpace(req.PlatformID)
 	if channel == "" {
 		channel = p.PlatformID
 	}
 	granted := grantItemToPlayer(p, item)
-	order := s.recordOrderLocked(p, item, false, receipt, channel, "paid")
+	s.ensurePassProgressesLocked(p)
+	order := s.recordOrderLocked(p, quoted, false, receipt, channel, "paid")
 	s.refreshPlayerRoomsLocked(p)
 	s.persistLocked()
 
@@ -375,7 +424,14 @@ func (s *PlatformService) GetAnalyticsSummary() domain.AnalyticsSummaryResponse 
 		if p.HasPermanentAdFree {
 			adFreeOwners++
 		}
-		if p.TravelPassUnlocked {
+		hasPass := p.TravelPassUnlocked
+		for _, pr := range p.PassProgresses {
+			if pr.Unlocked {
+				hasPass = true
+				break
+			}
+		}
+		if hasPass {
 			passOwners++
 		}
 	}
@@ -419,9 +475,17 @@ func (s *PlatformService) recordOrderLocked(p *domain.PlayerProfile, item moneti
 		CreatedAtUnix:   time.Now().Unix(),
 	}
 	if payWithCoins {
-		rec.AmountCoins = item.PriceCoins
+		if item.EffectivePriceCoins > 0 {
+			rec.AmountCoins = item.EffectivePriceCoins
+		} else {
+			rec.AmountCoins = item.PriceCoins
+		}
 	} else {
-		rec.AmountCentsCNY = item.PriceCentsCNY
+		if item.EffectivePriceCentsCNY > 0 {
+			rec.AmountCentsCNY = item.EffectivePriceCentsCNY
+		} else {
+			rec.AmountCentsCNY = item.PriceCentsCNY
+		}
 	}
 	s.orders = append(s.orders, rec)
 	if receipt != "" {
@@ -455,6 +519,9 @@ func (s *PlatformService) GiftCosmetic(req domain.GiftRequest) (domain.GiftRespo
 	if !ok || !item.SupportsGifting {
 		return domain.GiftResponse{}, errors.New("item is not giftable")
 	}
+	if !item.Consumable && len(item.BundleItemIDs) == 0 && slices.Contains(target.OwnedItemIDs, item.ItemID) {
+		return domain.GiftResponse{}, errors.New("recipient already owns this item")
+	}
 	if req.PayWithCoins {
 		if item.PriceCoins <= 0 || sender.FestiveCoins < item.PriceCoins {
 			return domain.GiftResponse{}, errors.New("insufficient festive coins for gift")
@@ -462,6 +529,7 @@ func (s *PlatformService) GiftCosmetic(req domain.GiftRequest) (domain.GiftRespo
 		sender.FestiveCoins -= item.PriceCoins
 	}
 	granted := grantItemToPlayer(target, item)
+	s.ensurePassProgressesLocked(target)
 	s.recordOrderLocked(sender, item, req.PayWithCoins, "", sender.PlatformID, "gifted")
 	s.incEventLocked("friend_gift")
 	s.refreshPlayerRoomsLocked(target)
@@ -495,10 +563,17 @@ func (s *PlatformService) Equip(req domain.EquipRequest) (domain.PlayerProfile, 
 			switch item.Category {
 			case "hero_skin":
 				p.EquippedSkinID = item.ItemID
+				clearTrialForCategoryLocked(p, "hero_skin")
 			case "vfx_skin":
 				p.EquippedVfxID = item.ItemID
+				clearTrialForCategoryLocked(p, "vfx_skin")
 			case "room_theme":
 				p.EquippedRoomThemeID = item.ItemID
+				clearTrialForCategoryLocked(p, "room_theme")
+			case "formation_skin":
+				p.EquippedFormationSkinID = item.ItemID
+			case "card_frame":
+				p.EquippedCardFrameID = item.ItemID
 			}
 		}
 	}
@@ -507,25 +582,18 @@ func (s *PlatformService) Equip(req domain.EquipRequest) (domain.PlayerProfile, 
 	return cloneProfile(p), nil
 }
 
-func (s *PlatformService) GetTravelPassStatus(playerID string) (domain.TravelPassStatusResponse, error) {
+func (s *PlatformService) GetTravelPassStatus(playerID string, requestedPassID ...string) (domain.TravelPassStatusResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.players[playerID]
 	if !ok {
 		return domain.TravelPassStatusResponse{}, errors.New("player not found")
 	}
-	return domain.TravelPassStatusResponse{
-		Ok:                true,
-		PassID:            "travel_pass_spring_v1",
-		Title:             "新春招财游历通行证（永不过期）",
-		NeverExpires:      true,
-		ExpiresAtUnix:     0,
-		Unlocked:          p.TravelPassUnlocked,
-		CurrentXp:         p.TravelPassXp,
-		ClaimedFreeLevels: append([]int(nil), p.ClaimedFreeLevels...),
-		ClaimedPaidLevels: append([]int(nil), p.ClaimedPaidLevels...),
-		Tiers:             append([]monetization.PassTier(nil), s.passTiers...),
-	}, nil
+	wantID := ""
+	if len(requestedPassID) > 0 {
+		wantID = requestedPassID[0]
+	}
+	return s.buildPassStatusLocked(p, wantID), nil
 }
 
 func (s *PlatformService) ClaimTravelPass(req domain.ClaimPassRequest) (domain.PlayerProfile, error) {
@@ -535,27 +603,37 @@ func (s *PlatformService) ClaimTravelPass(req domain.ClaimPassRequest) (domain.P
 	if !ok {
 		return domain.PlayerProfile{}, errors.New("player not found")
 	}
+	s.ensurePassProgressesLocked(p)
+	passID := req.PassID
+	if passID == "" {
+		passID = p.ActivePassID
+	}
+	book := s.findPassBook(passID)
+	if book == nil {
+		return domain.PlayerProfile{}, errors.New("travel pass book not found")
+	}
+	prog := s.findPlayerPassProgressLocked(p, passID)
 	var tier *monetization.PassTier
-	for i := range s.passTiers {
-		if s.passTiers[i].Level == req.Level {
-			tier = &s.passTiers[i]
+	for i := range book.Tiers {
+		if book.Tiers[i].Level == req.Level {
+			tier = &book.Tiers[i]
 			break
 		}
 	}
 	if tier == nil {
 		return domain.PlayerProfile{}, errors.New("pass tier not found")
 	}
-	if p.TravelPassXp < tier.RequiredXp {
+	if prog.Xp < tier.RequiredXp {
 		return domain.PlayerProfile{}, errors.New("not enough travel pass xp")
 	}
 	if req.PaidTrack {
-		if !p.TravelPassUnlocked {
+		if !prog.Unlocked {
 			return domain.PlayerProfile{}, errors.New("travel pass not unlocked")
 		}
-		if slices.Contains(p.ClaimedPaidLevels, tier.Level) {
+		if slices.Contains(prog.ClaimedPaidLevels, tier.Level) {
 			return domain.PlayerProfile{}, errors.New("paid tier already claimed")
 		}
-		p.ClaimedPaidLevels = append(p.ClaimedPaidLevels, tier.Level)
+		prog.ClaimedPaidLevels = append(prog.ClaimedPaidLevels, tier.Level)
 		p.FestiveCoins += tier.PaidRewardCoins
 		if tier.PaidRewardItemID != "" {
 			if item, ok := s.catalogByID[tier.PaidRewardItemID]; ok {
@@ -563,10 +641,10 @@ func (s *PlatformService) ClaimTravelPass(req domain.ClaimPassRequest) (domain.P
 			}
 		}
 	} else {
-		if slices.Contains(p.ClaimedFreeLevels, tier.Level) {
+		if slices.Contains(prog.ClaimedFreeLevels, tier.Level) {
 			return domain.PlayerProfile{}, errors.New("free tier already claimed")
 		}
-		p.ClaimedFreeLevels = append(p.ClaimedFreeLevels, tier.Level)
+		prog.ClaimedFreeLevels = append(prog.ClaimedFreeLevels, tier.Level)
 		p.FestiveCoins += tier.FreeRewardCoins
 		if tier.FreeRewardItemID != "" {
 			if item, ok := s.catalogByID[tier.FreeRewardItemID]; ok {
@@ -574,6 +652,7 @@ func (s *PlatformService) ClaimTravelPass(req domain.ClaimPassRequest) (domain.P
 			}
 		}
 	}
+	s.syncLegacyPassFieldsLocked(p)
 	s.refreshPlayerRoomsLocked(p)
 	s.incEventLocked("travel_pass_claim")
 	s.persistLocked()
@@ -734,9 +813,11 @@ func (s *PlatformService) JoinRoom(req domain.JoinRoomRequest) (domain.RoomView,
 func (s *PlatformService) ListRooms() []domain.RoomView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	nowUnix := time.Now().Unix()
 	out := make([]domain.RoomView, 0, len(s.rooms))
 	for _, r := range s.rooms {
 		if r.Status != "finished" {
+			pruneExpiredCelebrationsLocked(r, nowUnix)
 			out = append(out, cloneRoom(r))
 		}
 	}
@@ -751,6 +832,7 @@ func (s *PlatformService) GetRoom(roomID string) (domain.RoomView, error) {
 	if !ok {
 		return domain.RoomView{}, errors.New("room not found")
 	}
+	pruneExpiredCelebrationsLocked(r, time.Now().Unix())
 	return cloneRoom(r), nil
 }
 
@@ -769,6 +851,12 @@ func (s *PlatformService) StartRoom(req domain.StartRoomRequest) (domain.StartRo
 	if (room.Mode == "duel_1v1" || room.Mode == "doufa" || room.Mode == "polarity_doufa") && len(room.Members) < 2 {
 		s.mu.Unlock()
 		return domain.StartRoomResponse{}, errors.New("pvp modes need at least 2 players")
+	}
+	// 开战前用当前最新玩家装备与试穿态刷新成员，确保 1 小时免费试穿即时进入战斗票据（0 改动战斗服）
+	for i := range room.Members {
+		if mp, exists := s.players[room.Members[i].PlayerID]; exists {
+			room.Members[i] = buildRoomMember(mp)
+		}
 	}
 	recomputeTeamSharedTheme(room)
 	s.seq++
@@ -937,7 +1025,7 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 		if req.Mode != "duel_1v1" && req.WavesCleared > p.BestWave {
 			p.BestWave = req.WavesCleared
 		}
-		p.TravelPassXp += row.PassXpEarned
+		s.creditTravelPassXpLocked(p, row.PassXpEarned)
 		p.FestiveCoins += row.FestiveCoins
 		p.ForgeEssence += 20 + req.WavesCleared*5 // 纯免费对局灵粹，绝不付费售卖
 		processed++
@@ -960,6 +1048,9 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 }
 
 func grantItemToPlayer(p *domain.PlayerProfile, item monetization.CatalogItem) []string {
+	if item.Consumable {
+		return []string{item.ItemID}
+	}
 	var toGrant []string
 	if len(item.BundleItemIDs) > 0 {
 		toGrant = append(toGrant, item.BundleItemIDs...)
@@ -977,14 +1068,27 @@ func grantItemToPlayer(p *domain.PlayerProfile, item monetization.CatalogItem) [
 			p.HasPermanentAdFree = true
 		case "travel_pass_spring_v1":
 			p.TravelPassUnlocked = true
-		case "theme_spring_golden_courtyard":
+		case "theme_spring_golden_courtyard", "theme_immortal_tea_pavilion":
 			if p.EquippedRoomThemeID == "" {
 				p.EquippedRoomThemeID = id
 			}
+			clearTrialForCategoryLocked(p, "room_theme")
 		case "vfx_talisman_golden_ingot", "vfx_sword_peach_blossom", "vfx_thunder_auspicious_dragon":
 			if p.EquippedVfxID == "" {
 				p.EquippedVfxID = id
 			}
+			clearTrialForCategoryLocked(p, "vfx_skin")
+		case "formation_skin_bagua_gold":
+			if p.EquippedFormationSkinID == "" {
+				p.EquippedFormationSkinID = id
+			}
+		case "card_frame_wuyue_jade":
+			if p.EquippedCardFrameID == "" {
+				p.EquippedCardFrameID = id
+			}
+		}
+		if strings.HasPrefix(id, "skin_") {
+			clearTrialForCategoryLocked(p, "hero_skin")
 		}
 	}
 	sort.Strings(p.OwnedItemIDs)
@@ -1007,20 +1111,39 @@ func (s *PlatformService) refreshPlayerRoomsLocked(p *domain.PlayerProfile) {
 }
 
 func buildRoomMember(p *domain.PlayerProfile) domain.RoomMember {
+	nowUnix := time.Now().Unix()
+	pruneExpiredTrialsLocked(p, nowUnix)
+
+	skinID := p.EquippedSkinID
+	if trialSkin := activeTrialItemForCategory(p, "hero_skin", nowUnix); trialSkin != "" {
+		skinID = trialSkin
+	}
+	vfxID := p.EquippedVfxID
+	if trialVfx := activeTrialItemForCategory(p, "vfx_skin", nowUnix); trialVfx != "" {
+		vfxID = trialVfx
+	}
 	ownedTheme := p.EquippedRoomThemeID
-	if ownedTheme == "" && slices.Contains(p.OwnedItemIDs, "theme_spring_golden_courtyard") {
-		ownedTheme = "theme_spring_golden_courtyard"
+	if trialTheme := activeTrialItemForCategory(p, "room_theme", nowUnix); trialTheme != "" {
+		ownedTheme = trialTheme
+	} else if ownedTheme == "" {
+		if slices.Contains(p.OwnedItemIDs, "theme_spring_golden_courtyard") {
+			ownedTheme = "theme_spring_golden_courtyard"
+		} else if slices.Contains(p.OwnedItemIDs, "theme_immortal_tea_pavilion") {
+			ownedTheme = "theme_immortal_tea_pavilion"
+		}
 	}
 	ownedDlc := ""
 	if slices.Contains(p.OwnedItemIDs, "dlc_classic_heroes_gallery") {
 		ownedDlc = "dlc_classic_heroes_gallery"
+	} else if slices.Contains(p.OwnedItemIDs, "dlc_founder_archive_pack") {
+		ownedDlc = "dlc_founder_archive_pack"
 	}
 	return domain.RoomMember{
 		PlayerID:        p.PlayerID,
 		Nickname:        p.Nickname,
 		HeroID:          p.SelectedHeroID,
-		SkinID:          p.EquippedSkinID,
-		EquippedVfxID:   p.EquippedVfxID,
+		SkinID:          skinID,
+		EquippedVfxID:   vfxID,
 		OwnsRoomThemeID: ownedTheme,
 		OwnsDlcID:       ownedDlc,
 		Ready:           true,
@@ -1052,9 +1175,21 @@ func recomputeTeamSharedTheme(room *domain.RoomView) {
 
 func cloneProfile(p *domain.PlayerProfile) domain.PlayerProfile {
 	cp := *p
-	cp.ClaimedFreeLevels = append([]int(nil), p.ClaimedFreeLevels...)
-	cp.ClaimedPaidLevels = append([]int(nil), p.ClaimedPaidLevels...)
-	cp.OwnedItemIDs = append([]string(nil), p.OwnedItemIDs...)
+	cp.ClaimedFreeLevels = append([]int{}, p.ClaimedFreeLevels...)
+	cp.ClaimedPaidLevels = append([]int{}, p.ClaimedPaidLevels...)
+	cp.OwnedItemIDs = append([]string{}, p.OwnedItemIDs...)
+	cp.TrialUsedItemIDs = append([]string{}, p.TrialUsedItemIDs...)
+	cp.ActiveTrials = append([]domain.ActiveTrial{}, p.ActiveTrials...)
+	cp.PassProgresses = make([]domain.TravelPassProgress, len(p.PassProgresses))
+	for i, pr := range p.PassProgresses {
+		cp.PassProgresses[i] = domain.TravelPassProgress{
+			PassID:            pr.PassID,
+			Unlocked:          pr.Unlocked,
+			Xp:                pr.Xp,
+			ClaimedFreeLevels: append([]int{}, pr.ClaimedFreeLevels...),
+			ClaimedPaidLevels: append([]int{}, pr.ClaimedPaidLevels...),
+		}
+	}
 	cp.ForgeTiers = make([]int, 4)
 	copy(cp.ForgeTiers, p.ForgeTiers)
 	return cp
@@ -1062,8 +1197,13 @@ func cloneProfile(p *domain.PlayerProfile) domain.PlayerProfile {
 
 func cloneRoom(r *domain.RoomView) domain.RoomView {
 	cp := *r
-	cp.Affixes = append([]string(nil), r.Affixes...)
-	cp.Members = append([]domain.RoomMember(nil), r.Members...)
+	cp.Affixes = append([]string{}, r.Affixes...)
+	cp.Members = append([]domain.RoomMember{}, r.Members...)
+	cp.Celebrations = make([]domain.RoomCelebration, len(r.Celebrations))
+	for i, c := range r.Celebrations {
+		c.ClaimedPlayerIDs = append([]string{}, c.ClaimedPlayerIDs...)
+		cp.Celebrations[i] = c
+	}
 	return cp
 }
 

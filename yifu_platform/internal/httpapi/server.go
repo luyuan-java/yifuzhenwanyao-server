@@ -39,11 +39,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/shop/purchase", s.handlePurchase)
 	mux.HandleFunc("/api/v1/shop/equip", s.handleEquip)
 	mux.HandleFunc("/api/v1/shop/gift", s.handleGift)
+	mux.HandleFunc("/api/v1/shop/trial", s.handleCosmeticTrial)
 	mux.HandleFunc("/api/v1/payments/verify", s.handleVerifyPayment)
 	mux.HandleFunc("/api/v1/orders", s.handleListOrders)
 	mux.HandleFunc("/api/v1/analytics/event", s.handleAnalyticsEvent)
 	mux.HandleFunc("/api/v1/analytics/summary", s.handleAnalyticsSummary)
 	mux.HandleFunc("/api/v1/pass/status", s.handlePassStatus)
+	mux.HandleFunc("/api/v1/pass/select", s.handlePassSelect)
 	mux.HandleFunc("/api/v1/pass/claim", s.handlePassClaim)
 	mux.HandleFunc("/api/v1/ads/rewarded/claim", s.handleRewardedAdClaim)
 	mux.HandleFunc("/api/v1/rooms/create", s.handleCreateRoom)
@@ -51,6 +53,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/rooms/list", s.handleListRooms)
 	mux.HandleFunc("/api/v1/rooms/start", s.handleStartRoom)
 	mux.HandleFunc("/api/v1/rooms/reconnect-ticket", s.handleReconnectTicket)
+	mux.HandleFunc("/api/v1/rooms/celebrate", s.handleRoomCelebrate)
+	mux.HandleFunc("/api/v1/rooms/celebrate/claim", s.handleRoomCelebrateClaim)
 	mux.HandleFunc("/api/v1/rooms/", s.handleGetRoom)
 	mux.HandleFunc("/api/v1/rotation/current", s.handleCurrentRotation)
 	mux.HandleFunc("/api/v1/forge/enhance", s.handleForgeEnhance)
@@ -216,10 +220,46 @@ func (s *Server) handleAnalyticsSummary(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, s.svc.GetAnalyticsSummary())
 }
 
+func (s *Server) handleCosmeticTrial(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.StartTrialRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.StartCosmeticTrial(req, time.Now())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handlePassStatus(w http.ResponseWriter, r *http.Request) {
-	resp, err := s.svc.GetTravelPassStatus(r.URL.Query().Get("playerId"))
+	resp, err := s.svc.GetTravelPassStatus(r.URL.Query().Get("playerId"), r.URL.Query().Get("passId"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handlePassSelect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.SelectPassRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.SelectActiveTravelPass(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -341,6 +381,42 @@ func (s *Server) handleReconnectTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.svc.IssueReconnectTicket(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRoomCelebrate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.RoomCelebrateRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.CastRoomCelebration(req, time.Now())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRoomCelebrateClaim(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.ClaimCelebrationRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.ClaimRoomCelebration(req, time.Now())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
