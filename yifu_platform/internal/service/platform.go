@@ -20,6 +20,8 @@ import (
 	"github.com/luyuan-java/yifuzhenwanyao-server/yifu_platform/internal/ticket"
 )
 
+const maxRetainedFinishedRooms = 128
+
 type Config struct {
 	BattleHTTPBaseURL     string
 	BattleWSBaseURL       string
@@ -43,8 +45,10 @@ type PlatformService struct {
 	mu                sync.Mutex
 	players           map[string]*domain.PlayerProfile
 	tokenToPlayer     map[string]string
+	playerToToken     map[string]string
 	rooms             map[string]*domain.RoomView
 	roomByCode        map[string]string
+	finishedRoomIDs   []string
 	settledMatch      map[string]bool
 	orders            []domain.OrderRecord
 	processedReceipts map[string]string
@@ -89,6 +93,7 @@ func NewPlatformService(cfg Config) (*PlatformService, error) {
 		fileStore:         fs,
 		players:           make(map[string]*domain.PlayerProfile),
 		tokenToPlayer:     make(map[string]string),
+		playerToToken:     make(map[string]string),
 		rooms:             make(map[string]*domain.RoomView),
 		roomByCode:        make(map[string]string),
 		settledMatch:      make(map[string]bool),
@@ -190,7 +195,11 @@ func (s *PlatformService) Login(req domain.LoginRequest) domain.LoginResponse {
 	s.ensurePassProgressesLocked(p)
 	pruneExpiredTrialsLocked(p, time.Now().Unix())
 
+	if oldTok, ok := s.playerToToken[p.PlayerID]; ok && oldTok != "" {
+		delete(s.tokenToPlayer, oldTok)
+	}
 	sessTok := "sess_" + randomHex(12)
+	s.playerToToken[p.PlayerID] = sessTok
 	s.tokenToPlayer[sessTok] = p.PlayerID
 	s.incEventLocked("login")
 	s.persistLocked()
@@ -1031,7 +1040,18 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 		processed++
 	}
 	if room, ok := s.rooms[req.RoomID]; ok {
-		room.Status = "finished"
+		if room.Status != "finished" {
+			room.Status = "finished"
+			delete(s.roomByCode, room.RoomCode)
+			s.finishedRoomIDs = append(s.finishedRoomIDs, room.RoomID)
+			for len(s.finishedRoomIDs) > maxRetainedFinishedRooms {
+				evictID := s.finishedRoomIDs[0]
+				s.finishedRoomIDs = s.finishedRoomIDs[1:]
+				if old, exists := s.rooms[evictID]; exists && old.Status == "finished" {
+					delete(s.rooms, evictID)
+				}
+			}
+		}
 	}
 	s.incEventLocked("match_settled")
 	if len(req.Players) >= 5 {

@@ -21,6 +21,8 @@ type mmUnit struct {
 	enqueuedAt  time.Time
 }
 
+const matchGrantTTL = 10 * time.Minute
+
 type mmMatchedGrant struct {
 	mode         string
 	roomID       string
@@ -225,6 +227,7 @@ func (s *PlatformService) EnqueueMatchmaking(req domain.MatchmakingEnqueueReques
 	}
 
 	// 清理该单位成员的旧队列记录与旧匹配票据
+	s.pruneExpiredMatchedLocked(now)
 	for _, pid := range unitMembers {
 		s.removePlayerFromQueueLocked(pid)
 		delete(s.mmMatched, pid)
@@ -274,6 +277,7 @@ func (s *PlatformService) GetMatchmakingStatus(playerID string, now time.Time) d
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneExpiredMatchedLocked(now)
 	if g, ok := s.mmMatched[playerID]; ok {
 		return domain.MatchmakingStatusResponse{
 			Ok:           true,
@@ -312,6 +316,14 @@ func (s *PlatformService) GetMatchmakingStatus(playerID string, now time.Time) d
 		}
 	}
 	return domain.MatchmakingStatusResponse{Ok: true, Status: "idle"}
+}
+
+func (s *PlatformService) pruneExpiredMatchedLocked(now time.Time) {
+	for pid, g := range s.mmMatched {
+		if now.Sub(g.matchedAt) > matchGrantTTL {
+			delete(s.mmMatched, pid)
+		}
+	}
 }
 
 func (s *PlatformService) removePlayerFromQueueLocked(playerID string) {
