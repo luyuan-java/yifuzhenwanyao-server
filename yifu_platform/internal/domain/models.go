@@ -34,10 +34,15 @@ type PlayerProfile struct {
 	EquippedSkinID          string               `json:"equippedSkinId"`
 	EquippedVfxID           string               `json:"equippedVfxId"`
 	EquippedRoomThemeID     string               `json:"equippedRoomThemeId"`
-	EquippedFormationSkinID string               `json:"equippedFormationSkinId"`
-	EquippedCardFrameID     string               `json:"equippedCardFrameId"`
-	FestiveCoins            int                  `json:"festiveCoins"`
-	HasPermanentAdFree      bool                 `json:"hasPermanentAdFree"`
+	EquippedFormationSkinID   string               `json:"equippedFormationSkinId"`
+	EquippedCardFrameID       string               `json:"equippedCardFrameId"`
+	EquippedPetID             string               `json:"equippedPetId"`
+	EquippedTauntID           string               `json:"equippedTauntId"`
+	FestiveCoins              int                  `json:"festiveCoins"`
+	HasPermanentAdFree        bool                 `json:"hasPermanentAdFree"`
+	LightCardExpiresAtUnix    int64                `json:"lightCardExpiresAtUnix"`
+	LightCardTrialWeekKey     int                  `json:"lightCardTrialWeekKey"`
+	LightCardWeeklyTrialsUsed int                  `json:"lightCardWeeklyTrialsUsed"`
 	TravelPassUnlocked      bool                 `json:"travelPassUnlocked"`
 	TravelPassXp            int                  `json:"travelPassXp"`
 	ClaimedFreeLevels       []int                `json:"claimedFreeLevels"`
@@ -198,6 +203,8 @@ type RoomMember struct {
 	HeroID          string `json:"heroId"`
 	SkinID          string `json:"skinId"`
 	EquippedVfxID   string `json:"equippedVfxId"`
+	EquippedPetID   string `json:"equippedPetId"`
+	EquippedTauntID string `json:"equippedTauntId"`
 	OwnsRoomThemeID string `json:"ownsRoomThemeId"`
 	OwnsDlcID       string `json:"ownsDlcId"`
 	Ready           bool   `json:"ready"`

@@ -12,6 +12,7 @@ import (
 
 const (
 	cosmeticTrialDurationSec  = 3600 // 1 小时免费试穿种草（0 数值，到期自动还原）
+	lightCardWeeklyTrialQuota = 3    // 仙途轻享卡每周可重复实战试穿额度（UTC+8 周一 05:00 重置，绝无每日打卡）
 	celebrationDurationSec    = 180  // 开黑同乐礼炮/仙茶席房间停留 180 秒
 	maxActiveRoomCelebrations = 3    // 单房同时最多 3 场同乐庆典防刷屏
 	weeklyCelebrationCoinCap  = 300  // 每账号每周庆典沾喜气灵币上限（UTC+8 周一 05:00 重置，无日清打卡）
@@ -345,11 +346,25 @@ func (s *PlatformService) StartCosmeticTrial(req domain.StartTrialRequest, now t
 	if slices.Contains(p.OwnedItemIDs, item.ItemID) {
 		return domain.StartTrialResponse{}, errors.New("item already owned")
 	}
-	if slices.Contains(p.TrialUsedItemIDs, item.ItemID) {
-		return domain.StartTrialResponse{}, errors.New("free trial already used for this item")
-	}
 
 	nowUnix := now.Unix()
+	week := currentWeekIndex(now)
+	if p.LightCardTrialWeekKey != week {
+		p.LightCardTrialWeekKey = week
+		p.LightCardWeeklyTrialsUsed = 0
+	}
+	usedLightCardQuota := false
+	if slices.Contains(p.TrialUsedItemIDs, item.ItemID) {
+		if p.LightCardExpiresAtUnix > nowUnix && p.LightCardWeeklyTrialsUsed < lightCardWeeklyTrialQuota {
+			p.LightCardWeeklyTrialsUsed++
+			usedLightCardQuota = true
+		} else {
+			return domain.StartTrialResponse{}, errors.New("free trial already used for this item")
+		}
+	} else {
+		p.TrialUsedItemIDs = append(p.TrialUsedItemIDs, item.ItemID)
+	}
+
 	pruneExpiredTrialsLocked(p, nowUnix)
 	clearTrialForCategoryLocked(p, item.Category)
 	expUnix := now.Add(time.Duration(cosmeticTrialDurationSec) * time.Second).Unix()
@@ -358,12 +373,15 @@ func (s *PlatformService) StartCosmeticTrial(req domain.StartTrialRequest, now t
 		Category:      item.Category,
 		ExpiresAtUnix: expUnix,
 	})
-	p.TrialUsedItemIDs = append(p.TrialUsedItemIDs, item.ItemID)
 
 	s.refreshPlayerRoomsLocked(p)
 	s.incEventLocked("cosmetic_free_trial_start")
 	s.persistLocked()
 
+	msg := fmt.Sprintf("已免费开启【%s】1 小时实战试穿（0 数值加成，到期自动还原）！", item.Title)
+	if usedLightCardQuota {
+		msg = fmt.Sprintf("仙途轻享卡生效：已开启【%s】1 小时实战试穿（本周轻享试穿 %d/%d，0 数值）！", item.Title, p.LightCardWeeklyTrialsUsed, lightCardWeeklyTrialQuota)
+	}
 	return domain.StartTrialResponse{
 		Ok:                 true,
 		ItemID:             item.ItemID,
@@ -371,7 +389,7 @@ func (s *PlatformService) StartCosmeticTrial(req domain.StartTrialRequest, now t
 		DurationSec:        cosmeticTrialDurationSec,
 		ExpiresAtUnix:      expUnix,
 		CombatBonusGranted: 0,
-		Message:            fmt.Sprintf("已免费开启【%s】1 小时实战试穿（0 数值加成，到期自动还原）！", item.Title),
+		Message:            msg,
 		Profile:            cloneProfile(p),
 	}, nil
 }

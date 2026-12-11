@@ -110,6 +110,9 @@ func NewPlatformService(cfg Config) (*PlatformService, error) {
 		if st.Players != nil {
 			svc.players = st.Players
 			for _, p := range svc.players {
+				if p.EquippedPetID == "" {
+					p.EquippedPetID = "pet_fox_free"
+				}
 				svc.ensurePassProgressesLocked(p)
 			}
 		}
@@ -174,7 +177,8 @@ func (s *PlatformService) Login(req domain.LoginRequest) domain.LoginResponse {
 			Nickname:          nick,
 			PlatformID:        platformID,
 			SelectedHeroID:    "hero_daotong",
-			FestiveCoins:      120, // 新手初始纯外观体验币，0 战斗数值
+			EquippedPetID:     "pet_fox_free", // 全员免费自带道伴：青云小灵狐（0 战斗数值）
+			FestiveCoins:      120,            // 新手初始纯外观体验币，0 战斗数值
 			ClaimedFreeLevels: []int{},
 			ClaimedPaidLevels: []int{},
 			ActivePassID:      s.passBooks[0].PassID,
@@ -188,6 +192,9 @@ func (s *PlatformService) Login(req domain.LoginRequest) domain.LoginResponse {
 		s.players[playerID] = p
 	} else {
 		p.PlatformID = platformID
+		if p.EquippedPetID == "" {
+			p.EquippedPetID = "pet_fox_free"
+		}
 		if strings.TrimSpace(req.Nickname) != "" {
 			p.Nickname = strings.TrimSpace(req.Nickname)
 		}
@@ -503,6 +510,8 @@ func (s *PlatformService) recordOrderLocked(p *domain.PlayerProfile, item moneti
 	switch item.Category {
 	case "perm_ad_free_card":
 		s.incEventLocked("ad_free_card_buy")
+	case "light_card":
+		s.incEventLocked("light_card_buy")
 	case "travel_pass":
 		s.incEventLocked("travel_pass_unlock")
 	case "dlc_pack":
@@ -565,24 +574,35 @@ func (s *PlatformService) Equip(req domain.EquipRequest) (domain.PlayerProfile, 
 		p.SelectedHeroID = req.HeroID
 	}
 	if req.ItemID != "" {
-		if !slices.Contains(p.OwnedItemIDs, req.ItemID) {
-			return domain.PlayerProfile{}, errors.New("item not owned")
-		}
-		if item, exists := s.catalogByID[req.ItemID]; exists {
-			switch item.Category {
-			case "hero_skin":
-				p.EquippedSkinID = item.ItemID
-				clearTrialForCategoryLocked(p, "hero_skin")
-			case "vfx_skin":
-				p.EquippedVfxID = item.ItemID
-				clearTrialForCategoryLocked(p, "vfx_skin")
-			case "room_theme":
-				p.EquippedRoomThemeID = item.ItemID
-				clearTrialForCategoryLocked(p, "room_theme")
-			case "formation_skin":
-				p.EquippedFormationSkinID = item.ItemID
-			case "card_frame":
-				p.EquippedCardFrameID = item.ItemID
+		if req.ItemID == "pet_fox_free" {
+			p.EquippedPetID = "pet_fox_free"
+			clearTrialForCategoryLocked(p, "pet_skin")
+		} else {
+			if !slices.Contains(p.OwnedItemIDs, req.ItemID) {
+				return domain.PlayerProfile{}, errors.New("item not owned")
+			}
+			if item, exists := s.catalogByID[req.ItemID]; exists {
+				switch item.Category {
+				case "hero_skin":
+					p.EquippedSkinID = item.ItemID
+					clearTrialForCategoryLocked(p, "hero_skin")
+				case "vfx_skin":
+					p.EquippedVfxID = item.ItemID
+					clearTrialForCategoryLocked(p, "vfx_skin")
+				case "pet_skin":
+					p.EquippedPetID = item.ItemID
+					clearTrialForCategoryLocked(p, "pet_skin")
+				case "taunt_banner":
+					p.EquippedTauntID = item.ItemID
+					clearTrialForCategoryLocked(p, "taunt_banner")
+				case "room_theme":
+					p.EquippedRoomThemeID = item.ItemID
+					clearTrialForCategoryLocked(p, "room_theme")
+				case "formation_skin":
+					p.EquippedFormationSkinID = item.ItemID
+				case "card_frame":
+					p.EquippedCardFrameID = item.ItemID
+				}
 			}
 		}
 	}
@@ -927,6 +947,8 @@ func (s *PlatformService) StartRoom(req domain.StartRoomRequest) (domain.StartRo
 			HeroID:           m.HeroID,
 			SkinID:           m.SkinID,
 			EquippedVfxID:    m.EquippedVfxID,
+			EquippedPetID:    m.EquippedPetID,
+			EquippedTauntID:  m.EquippedTauntID,
 			RoomThemeID:      snapshotRoom.SharedRoomThemeID,
 			SharedByPlayerID: snapshotRoom.SharedByPlayerID,
 			Affixes:          snapshotRoom.Affixes,
@@ -982,6 +1004,8 @@ func (s *PlatformService) IssueReconnectTicket(req domain.ReconnectTicketRequest
 		HeroID:           member.HeroID,
 		SkinID:           member.SkinID,
 		EquippedVfxID:    member.EquippedVfxID,
+		EquippedPetID:    member.EquippedPetID,
+		EquippedTauntID:  member.EquippedTauntID,
 		RoomThemeID:      room.SharedRoomThemeID,
 		SharedByPlayerID: room.SharedByPlayerID,
 		Affixes:          room.Affixes,
@@ -1035,7 +1059,12 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 			p.BestWave = req.WavesCleared
 		}
 		s.creditTravelPassXpLocked(p, row.PassXpEarned)
-		p.FestiveCoins += row.FestiveCoins
+		earnedCoins := row.FestiveCoins
+		if p.LightCardExpiresAtUnix > time.Now().Unix() && earnedCoins > 0 {
+			// 仙途轻享卡：结算纯外观招财灵币 +20%（0 战斗数值加成，绝无每日打卡要求）
+			earnedCoins += (earnedCoins*20 + 99) / 100
+		}
+		p.FestiveCoins += earnedCoins
 		p.ForgeEssence += 20 + req.WavesCleared*5 // 纯免费对局灵粹，绝不付费售卖
 		processed++
 	}
@@ -1068,6 +1097,15 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 }
 
 func grantItemToPlayer(p *domain.PlayerProfile, item monetization.CatalogItem) []string {
+	if item.ItemID == "light_card_monthly" {
+		nowUnix := time.Now().Unix()
+		base := p.LightCardExpiresAtUnix
+		if base < nowUnix {
+			base = nowUnix
+		}
+		p.LightCardExpiresAtUnix = base + 30*86400
+		return []string{item.ItemID}
+	}
 	if item.Consumable {
 		return []string{item.ItemID}
 	}
@@ -1106,6 +1144,16 @@ func grantItemToPlayer(p *domain.PlayerProfile, item monetization.CatalogItem) [
 			if p.EquippedCardFrameID == "" {
 				p.EquippedCardFrameID = id
 			}
+		case "pet_gold_toad_cub", "pet_nian_lion_cub", "pet_jade_rabbit":
+			if p.EquippedPetID == "" || p.EquippedPetID == "pet_fox_free" {
+				p.EquippedPetID = id
+			}
+			clearTrialForCategoryLocked(p, "pet_skin")
+		case "taunt_airdrop_caishen":
+			if p.EquippedTauntID == "" {
+				p.EquippedTauntID = id
+			}
+			clearTrialForCategoryLocked(p, "taunt_banner")
 		}
 		if strings.HasPrefix(id, "skin_") {
 			clearTrialForCategoryLocked(p, "hero_skin")
@@ -1142,6 +1190,17 @@ func buildRoomMember(p *domain.PlayerProfile) domain.RoomMember {
 	if trialVfx := activeTrialItemForCategory(p, "vfx_skin", nowUnix); trialVfx != "" {
 		vfxID = trialVfx
 	}
+	petID := p.EquippedPetID
+	if petID == "" {
+		petID = "pet_fox_free"
+	}
+	if trialPet := activeTrialItemForCategory(p, "pet_skin", nowUnix); trialPet != "" {
+		petID = trialPet
+	}
+	tauntID := p.EquippedTauntID
+	if trialTaunt := activeTrialItemForCategory(p, "taunt_banner", nowUnix); trialTaunt != "" {
+		tauntID = trialTaunt
+	}
 	ownedTheme := p.EquippedRoomThemeID
 	if trialTheme := activeTrialItemForCategory(p, "room_theme", nowUnix); trialTheme != "" {
 		ownedTheme = trialTheme
@@ -1164,6 +1223,8 @@ func buildRoomMember(p *domain.PlayerProfile) domain.RoomMember {
 		HeroID:          p.SelectedHeroID,
 		SkinID:          skinID,
 		EquippedVfxID:   vfxID,
+		EquippedPetID:   petID,
+		EquippedTauntID: tauntID,
 		OwnsRoomThemeID: ownedTheme,
 		OwnsDlcID:       ownedDlc,
 		Ready:           true,
@@ -1195,6 +1256,9 @@ func recomputeTeamSharedTheme(room *domain.RoomView) {
 
 func cloneProfile(p *domain.PlayerProfile) domain.PlayerProfile {
 	cp := *p
+	if cp.EquippedPetID == "" {
+		cp.EquippedPetID = "pet_fox_free"
+	}
 	cp.ClaimedFreeLevels = append([]int{}, p.ClaimedFreeLevels...)
 	cp.ClaimedPaidLevels = append([]int{}, p.ClaimedPaidLevels...)
 	cp.OwnedItemIDs = append([]string{}, p.OwnedItemIDs...)

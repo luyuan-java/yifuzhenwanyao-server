@@ -678,6 +678,104 @@ func TestTravelPassBookshelfCompleteSetTrialAndCelebration(t *testing.T) {
 	}
 }
 
+func TestPetsTauntBannerAndLightCardMonetization(t *testing.T) {
+	secret := "pet-light-secret"
+	battleMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer battleMock.Close()
+
+	svc, err := service.NewPlatformService(service.Config{
+		BattleHTTPBaseURL:     battleMock.URL,
+		BattleWSBaseURL:       "ws://battle.local",
+		PlatformPublicBaseURL: "http://platform.local",
+		SharedSecret:          secret,
+	})
+	if err != nil {
+		t.Fatalf("init svc: %v", err)
+	}
+	ts := httptest.NewServer(httpapi.NewServer(svc, secret, "*").Handler())
+	defer ts.Close()
+
+	// 1. 新手默认免费携带青云小灵狐（0 数值）
+	lr := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "webgl", DeviceID: "pet_dev_1", Nickname: "灵宠道友",
+	})
+	pid := lr.Profile.PlayerID
+	if lr.Profile.EquippedPetID != "pet_fox_free" {
+		t.Fatalf("expected default free pet_fox_free, got %q", lr.Profile.EquippedPetID)
+	}
+
+	// 2. 1 小时免费试穿招财金蟾崽 + 斗法空投喜报旗，自动同步到房间成员与战斗票据
+	trPet := postJSON[domain.StartTrialResponse](t, ts.URL+"/api/v1/shop/trial", domain.StartTrialRequest{
+		PlayerID: pid, ItemID: "pet_gold_toad_cub",
+	})
+	if !trPet.Ok || trPet.Category != "pet_skin" || trPet.CombatBonusGranted != 0 {
+		t.Fatalf("pet trial failed: %+v", trPet)
+	}
+	trTaunt := postJSON[domain.StartTrialResponse](t, ts.URL+"/api/v1/shop/trial", domain.StartTrialRequest{
+		PlayerID: pid, ItemID: "taunt_airdrop_caishen",
+	})
+	if !trTaunt.Ok || trTaunt.Category != "taunt_banner" || trTaunt.CombatBonusGranted != 0 {
+		t.Fatalf("taunt trial failed: %+v", trTaunt)
+	}
+	rm := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{
+		PlayerID: pid, Mode: "coop", MaxPlayers: 5, HeroID: "hero_daotong",
+	})
+	if len(rm.Room.Members) != 1 || rm.Room.Members[0].EquippedPetID != "pet_gold_toad_cub" || rm.Room.Members[0].EquippedTauntID != "taunt_airdrop_caishen" {
+		t.Fatalf("expected active trial pet & taunt on room member, got %+v", rm.Room.Members)
+	}
+	start := postJSON[domain.StartRoomResponse](t, ts.URL+"/api/v1/rooms/start", domain.StartRoomRequest{
+		PlayerID: pid, RoomID: rm.Room.RoomID,
+	})
+	claims, err := ticket.VerifyBattleTicket(start.PlayerGrants[0].BattleTicket, secret, time.Now())
+	if err != nil || claims.EquippedPetID != "pet_gold_toad_cub" || claims.EquippedTauntID != "taunt_airdrop_caishen" || claims.CombatBonus != 0 {
+		t.Fatalf("expected trial pet & taunt in signed battle ticket, claims=%+v err=%v", claims, err)
+	}
+
+	// 3. 购买仙途轻享卡（30天 · 0打卡）：支持续费叠加、解锁每周 3 次重复试穿、结算纯外观灵币 +20%
+	buyCard := postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pid, ItemID: "light_card_monthly", PayWithCoins: false,
+	})
+	if !buyCard.Ok || buyCard.CombatBonusGranted != 0 || buyCard.Profile.LightCardExpiresAtUnix <= time.Now().Unix()+29*86400 {
+		t.Fatalf("expected light card 30d expiry, got %+v", buyCard)
+	}
+	// 使用轻享卡周试穿额度再次试穿 pet_gold_toad_cub 必须成功并计数 +1
+	reTrial := postJSON[domain.StartTrialResponse](t, ts.URL+"/api/v1/shop/trial", domain.StartTrialRequest{
+		PlayerID: pid, ItemID: "pet_gold_toad_cub",
+	})
+	if !reTrial.Ok || reTrial.Profile.LightCardWeeklyTrialsUsed != 1 {
+		t.Fatalf("expected light card weekly re-trial succeeded with count 1, got %+v", reTrial)
+	}
+	coinsBefore := reTrial.Profile.FestiveCoins
+	_ = svc.HandleSettlementCallback(domain.SettlementCallbackRequest{
+		MatchID: "m_light_bonus", RoomID: rm.Room.RoomID, Result: "victory", WavesCleared: 4,
+		Players: []domain.PlayerSettlementRow{{PlayerID: pid, PassXpEarned: 100, FestiveCoins: 100}},
+	})
+	profAfter, err := svc.GetProfile(pid)
+	if err != nil || profAfter.FestiveCoins != coinsBefore+120 {
+		t.Fatalf("expected +20%% cosmetic coins (120) with light card, before=%d after=%d err=%v", coinsBefore, profAfter.FestiveCoins, err)
+	}
+
+	// 4. 购买丹炉小玉兔自动装备，并支持随时免费切回青云小灵狐
+	buyPet := postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pid, ItemID: "pet_jade_rabbit", PayWithCoins: false,
+	})
+	if !buyPet.Ok || buyPet.Profile.EquippedPetID != "pet_jade_rabbit" {
+		t.Fatalf("expected auto-equip pet_jade_rabbit on first pet purchase, got %+v", buyPet.Profile)
+	}
+	eqFree := postJSON[struct {
+		Ok      bool                 `json:"ok"`
+		Profile domain.PlayerProfile `json:"profile"`
+	}](t, ts.URL+"/api/v1/shop/equip", domain.EquipRequest{
+		PlayerID: pid, HeroID: "hero_daotong", ItemID: "pet_fox_free",
+	})
+	if !eqFree.Ok || eqFree.Profile.EquippedPetID != "pet_fox_free" {
+		t.Fatalf("expected free switch back to pet_fox_free, got %+v", eqFree)
+	}
+}
+
 func postJSON[T any](t *testing.T, url string, payload any) T {
 	t.Helper()
 	b, _ := json.Marshal(payload)

@@ -43,7 +43,7 @@ type CatalogItem struct {
 	ItemID                 string   `json:"itemId"`
 	Title                  string   `json:"title"`
 	Description            string   `json:"description"`
-	Category               string   `json:"category"` // "hero_skin" | "vfx_skin" | "room_theme" | "formation_skin" | "card_frame" | "banner" | "mvp_pose" | "avatar_frame" | "title" | "chat_bubble" | "emote_pack" | "celebration" | "bundle" | "perm_ad_free_card" | "travel_pass" | "dlc_pack"
+	Category               string   `json:"category"` // "hero_skin" | "vfx_skin" | "pet_skin" | "taunt_banner" | "room_theme" | "formation_skin" | "card_frame" | "banner" | "mvp_pose" | "avatar_frame" | "title" | "chat_bubble" | "emote_pack" | "celebration" | "bundle" | "perm_ad_free_card" | "light_card" | "travel_pass" | "dlc_pack"
 	PreviewSpriteID        string   `json:"previewSpriteId"`
 	PriceCoins             int      `json:"priceCoins"`             // 可靠正常游玩获得的招财灵币直接兑换（0表示现金直购项）
 	PriceCentsCNY          int      `json:"priceCentsCny"`          // 明码标价人民币分（如 1800 = 18元）
@@ -160,6 +160,18 @@ func DefaultCatalog() []CatalogItem {
 			PriceCoins:      0,
 			PriceCentsCNY:   1200,
 			NeverExpires:    true,
+		},
+		{
+			ItemID:          "light_card_monthly",
+			Title:           "仙途轻享卡（30天 · 0打卡）",
+			Description:     "绝不强制每日签到：30天内每周可享 3 次外观 1 小时实战试穿，对局结算纯外观招财灵币 +20%，0 战斗数值加成。",
+			Category:        "light_card",
+			PreviewSpriteID: "preserved-ui__reward_crystal_tile",
+			PriceCoins:      0,
+			PriceCentsCNY:   1200,
+			SupportsGifting: true,
+			Consumable:      true,
+			NeverExpires:    false,
 		},
 		{
 			ItemID:          "travel_pass_spring_v1",
@@ -312,6 +324,54 @@ func DefaultCatalog() []CatalogItem {
 			PreviewSpriteID: "abilities__icon_thunder",
 			PriceCoins:      420,
 			PriceCentsCNY:   1200,
+			SupportsGifting: true,
+			SupportsTrial:   true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "pet_gold_toad_cub",
+			Title:           "道伴灵宠 · 招财金蟾崽",
+			Description:     "局内紧随身旁蹦跳同行、全队 5 人实时可见的招财金蟾小道伴，纯视觉陪伴 0 战斗数值（全员默认送青云小灵狐）。",
+			Category:        "pet_skin",
+			PreviewSpriteID: "pet_gold_toad_cub",
+			PriceCoins:      420,
+			PriceCentsCNY:   1200,
+			SupportsGifting: true,
+			SupportsTrial:   true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "pet_nian_lion_cub",
+			Title:           "道伴灵宠 · 醒狮年兽崽",
+			Description:     "喜庆红金醒狮小年兽局内贴身随行，全队 5 人实时可见，纯视觉陪伴 0 战斗数值加成。",
+			Category:        "pet_skin",
+			PreviewSpriteID: "pet_nian_lion_cub",
+			PriceCoins:      520,
+			PriceCentsCNY:   1500,
+			SupportsGifting: true,
+			SupportsTrial:   true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "pet_jade_rabbit",
+			Title:           "道伴灵宠 · 丹炉小玉兔",
+			Description:     "怀抱翠玉仙葫的道家小玉兔随行护道，全队 5 人实时可见，纯视觉陪伴 0 战斗数值加成。",
+			Category:        "pet_skin",
+			PreviewSpriteID: "pet_jade_rabbit",
+			PriceCoins:      420,
+			PriceCentsCNY:   1200,
+			SupportsGifting: true,
+			SupportsTrial:   true,
+			NeverExpires:    true,
+		},
+		{
+			ItemID:          "taunt_airdrop_caishen",
+			Title:           "斗法空投喜报 · 财神送福旗",
+			Description:     "镇妖斗法与阴阳易势满灵气向对手空投精英时，附赠喜庆锣鼓与『恭喜发财！送你一只招财精英』横幅播报，不改变精英任何属性（0 数值）。",
+			Category:        "taunt_banner",
+			PreviewSpriteID: "preserved-ui__tassel",
+			PriceCoins:      180,
+			PriceCentsCNY:   600,
 			SupportsGifting: true,
 			SupportsTrial:   true,
 			NeverExpires:    true,
