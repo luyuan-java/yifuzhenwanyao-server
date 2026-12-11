@@ -48,6 +48,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/pass/select", s.handlePassSelect)
 	mux.HandleFunc("/api/v1/pass/claim", s.handlePassClaim)
 	mux.HandleFunc("/api/v1/ads/rewarded/claim", s.handleRewardedAdClaim)
+	mux.HandleFunc("/api/v1/presets/save", s.handleSavePreset)
+	mux.HandleFunc("/api/v1/presets/delete", s.handleDeletePreset)
+	mux.HandleFunc("/api/v1/highlights/pin", s.handlePinHighlight)
+	mux.HandleFunc("/api/v1/highlights/unpin", s.handleUnpinHighlight)
 	mux.HandleFunc("/api/v1/rooms/create", s.handleCreateRoom)
 	mux.HandleFunc("/api/v1/rooms/join", s.handleJoinRoom)
 	mux.HandleFunc("/api/v1/rooms/list", s.handleListRooms)
@@ -294,6 +298,78 @@ func (s *Server) handleRewardedAdClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.svc.ClaimRewardedAd(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSavePreset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.SavePresetRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.SaveLoadoutPreset(req, time.Now())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleDeletePreset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.DeletePresetRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.DeleteLoadoutPreset(req, time.Now())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handlePinHighlight(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.PinHighlightRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.PinMatchHighlight(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleUnpinHighlight(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req domain.UnpinHighlightRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.svc.UnpinMatchHighlight(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

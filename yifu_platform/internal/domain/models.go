@@ -26,16 +26,39 @@ type ActiveTrial struct {
 	ExpiresAtUnix int64  `json:"expiresAtUnix"`
 }
 
+type LoadoutPreset struct {
+	PresetID    string   `json:"presetId"`
+	Name        string   `json:"name"`
+	Mode        string   `json:"mode"`
+	HeroID      string   `json:"heroId"`
+	FormationID string   `json:"formationId"`
+	Affixes     []string `json:"affixes"`
+}
+
+type MatchHighlight struct {
+	MatchID        string `json:"matchId"`
+	Mode           string `json:"mode"`
+	Result         string `json:"result"`
+	WavesCleared   int    `json:"wavesCleared"`
+	DurationSec    int    `json:"durationSec"`
+	Kills          int    `json:"kills"`
+	IsMvp          bool   `json:"isMvp"`
+	HeroID         string `json:"heroId"`
+	RecordedAtUnix int64  `json:"recordedAtUnix"`
+}
+
 type PlayerProfile struct {
-	PlayerID                string               `json:"playerId"`
-	Nickname                string               `json:"nickname"`
-	PlatformID              string               `json:"platformId"`
-	SelectedHeroID          string               `json:"selectedHeroId"`
-	EquippedSkinID          string               `json:"equippedSkinId"`
-	EquippedVfxID           string               `json:"equippedVfxId"`
-	EquippedRoomThemeID     string               `json:"equippedRoomThemeId"`
+	PlayerID                  string               `json:"playerId"`
+	Nickname                  string               `json:"nickname"`
+	PlatformID                string               `json:"platformId"`
+	SelectedHeroID            string               `json:"selectedHeroId"`
+	EquippedSkinID            string               `json:"equippedSkinId"`
+	EquippedVfxID             string               `json:"equippedVfxId"`
+	EquippedRoomThemeID       string               `json:"equippedRoomThemeId"`
 	EquippedFormationSkinID   string               `json:"equippedFormationSkinId"`
 	EquippedCardFrameID       string               `json:"equippedCardFrameId"`
+	EquippedDamageStyleID     string               `json:"equippedDamageStyleId"`
+	EquippedSealID            string               `json:"equippedSealId"`
 	EquippedPetID             string               `json:"equippedPetId"`
 	EquippedTauntID           string               `json:"equippedTauntId"`
 	FestiveCoins              int                  `json:"festiveCoins"`
@@ -43,24 +66,32 @@ type PlayerProfile struct {
 	LightCardExpiresAtUnix    int64                `json:"lightCardExpiresAtUnix"`
 	LightCardTrialWeekKey     int                  `json:"lightCardTrialWeekKey"`
 	LightCardWeeklyTrialsUsed int                  `json:"lightCardWeeklyTrialsUsed"`
-	TravelPassUnlocked      bool                 `json:"travelPassUnlocked"`
-	TravelPassXp            int                  `json:"travelPassXp"`
-	ClaimedFreeLevels       []int                `json:"claimedFreeLevels"`
-	ClaimedPaidLevels       []int                `json:"claimedPaidLevels"`
-	ActivePassID            string               `json:"activePassId"`
-	PassProgresses          []TravelPassProgress `json:"passProgresses"`
-	OwnedItemIDs            []string             `json:"ownedItemIds"`
-	TrialUsedItemIDs        []string             `json:"trialUsedItemIds"`
-	ActiveTrials            []ActiveTrial        `json:"activeTrials"`
-	MatchesPlayed           int                  `json:"matchesPlayed"`
-	TotalKills              int                  `json:"totalKills"`
-	TotalRevives            int                  `json:"totalRevives"`
-	BestWave                int                  `json:"bestWave"`
-	ForgeTiers              []int                `json:"forgeTiers"`   // 4 槽免费 PvE 炼器阶数（0..5），严禁付费购买
-	ForgePity               int                  `json:"forgePity"`    // 炼器保底计数（满 3 次失败下次 100% 成功，永不掉级）
-	ForgeEssence            int                  `json:"forgeEssence"` // 纯对局免费产出的炼器灵粹
-	WeeklyCelebrationWeek   int                  `json:"weeklyCelebrationWeek"`
-	WeeklyCelebrationCoins  int                  `json:"weeklyCelebrationCoins"` // 周领庆典沾喜气上限 300 币，UTC+8 周一 05:00 重置
+	AdRewardWeekKey           int                  `json:"adRewardWeekKey"`
+	AdBagWeeklyUsed           int                  `json:"adBagWeeklyUsed"`
+	AdTrialExtendWeeklyUsed   int                  `json:"adTrialExtendWeeklyUsed"`
+	TravelPassUnlocked        bool                 `json:"travelPassUnlocked"`
+	TravelPassXp              int                  `json:"travelPassXp"`
+	ClaimedFreeLevels         []int                `json:"claimedFreeLevels"`
+	ClaimedPaidLevels         []int                `json:"claimedPaidLevels"`
+	ActivePassID              string               `json:"activePassId"`
+	PassProgresses            []TravelPassProgress `json:"passProgresses"`
+	OwnedItemIDs              []string             `json:"ownedItemIds"`
+	TrialUsedItemIDs          []string             `json:"trialUsedItemIds"`
+	ActiveTrials              []ActiveTrial        `json:"activeTrials"`
+	MatchesPlayed             int                  `json:"matchesPlayed"`
+	TotalKills                int                  `json:"totalKills"`
+	TotalRevives              int                  `json:"totalRevives"`
+	BestWave                  int                  `json:"bestWave"`
+	ForgeTiers                []int                `json:"forgeTiers"`   // 4 槽免费 PvE 炼器阶数（0..5），严禁付费购买
+	ForgePity                 int                  `json:"forgePity"`    // 炼器保底计数（满 3 次失败下次 100% 成功，永不掉级）
+	ForgeEssence              int                  `json:"forgeEssence"` // 纯对局免费产出的炼器灵粹
+	WeeklyCelebrationWeek     int                  `json:"weeklyCelebrationWeek"`
+	WeeklyCelebrationCoins    int                  `json:"weeklyCelebrationCoins"` // 周领庆典沾喜气上限 300 币，UTC+8 周一 05:00 重置
+	PresetSlotCap             int                  `json:"presetSlotCap"`          // 开黑快捷预设槽上限（免费 2 套，扩容至 5 套，轻享卡生效 +1）
+	LoadoutPresets            []LoadoutPreset      `json:"loadoutPresets"`
+	HighlightSlotCap          int                  `json:"highlightSlotCap"` // 精彩战绩收藏位上限（免费 5 席，扩容至 20 席）
+	RecentMatches             []MatchHighlight     `json:"recentMatches"`
+	PinnedHighlights          []MatchHighlight     `json:"pinnedHighlights"`
 }
 
 type LoginResponse struct {
@@ -182,19 +213,70 @@ type StartTrialResponse struct {
 }
 
 type ClaimRewardedAdRequest struct {
-	PlayerID     string `json:"playerId"`
-	PlatformID   string `json:"platformId"`
-	SlotID       string `json:"slotId"`
-	UserInitiated bool  `json:"userInitiated"`
+	PlayerID      string `json:"playerId"`
+	PlatformID    string `json:"platformId"`
+	SlotID        string `json:"slotId"` // "lobby_voluntary_bag" | "settlement_bonus" | "shop_trial_extend"
+	TargetItemID  string `json:"targetItemId"`
+	UserInitiated bool   `json:"userInitiated"`
 }
 
 type ClaimRewardedAdResponse struct {
-	Ok                  bool   `json:"ok"`
-	SkippedViaAdFree    bool   `json:"skippedViaAdFree"`
-	RewardCoinsGranted  int    `json:"rewardCoinsGranted"`
-	CombatBonusGranted  int    `json:"combatBonusGranted"`
-	TotalFestiveCoins   int    `json:"totalFestiveCoins"`
-	Message             string `json:"message"`
+	Ok                  bool          `json:"ok"`
+	SlotID              string        `json:"slotId"`
+	SkippedViaAdFree    bool          `json:"skippedViaAdFree"`
+	RewardCoinsGranted  int           `json:"rewardCoinsGranted"`
+	CombatBonusGranted  int           `json:"combatBonusGranted"`
+	TotalFestiveCoins   int           `json:"totalFestiveCoins"`
+	WeeklyUsed          int           `json:"weeklyUsed"`
+	WeeklyCap           int           `json:"weeklyCap"`
+	TrialExtendedItemID string        `json:"trialExtendedItemId"`
+	TrialExpiresAtUnix  int64         `json:"trialExpiresAtUnix"`
+	Message             string        `json:"message"`
+	Profile             PlayerProfile `json:"profile"`
+}
+
+// --- 轻便利（0 战斗数值）：快捷开房预设槽 & 精彩战绩永久收藏阁 ---
+
+type SavePresetRequest struct {
+	PlayerID    string   `json:"playerId"`
+	PresetID    string   `json:"presetId"` // 为空则新建，非空则覆写既有预设
+	Name        string   `json:"name"`
+	Mode        string   `json:"mode"`
+	HeroID      string   `json:"heroId"`
+	FormationID string   `json:"formationId"`
+	Affixes     []string `json:"affixes"`
+}
+
+type DeletePresetRequest struct {
+	PlayerID string `json:"playerId"`
+	PresetID string `json:"presetId"`
+}
+
+type PresetResponse struct {
+	Ok             bool              `json:"ok"`
+	PresetSlotCap  int               `json:"presetSlotCap"`
+	LoadoutPresets []LoadoutPreset   `json:"loadoutPresets"`
+	Message        string            `json:"message"`
+	Profile        PlayerProfile     `json:"profile"`
+}
+
+type PinHighlightRequest struct {
+	PlayerID string `json:"playerId"`
+	MatchID  string `json:"matchId"`
+}
+
+type UnpinHighlightRequest struct {
+	PlayerID string `json:"playerId"`
+	MatchID  string `json:"matchId"`
+}
+
+type HighlightResponse struct {
+	Ok               bool             `json:"ok"`
+	HighlightSlotCap int              `json:"highlightSlotCap"`
+	RecentMatches    []MatchHighlight `json:"recentMatches"`
+	PinnedHighlights []MatchHighlight `json:"pinnedHighlights"`
+	Message          string           `json:"message"`
+	Profile          PlayerProfile    `json:"profile"`
 }
 
 type RoomMember struct {

@@ -13,6 +13,14 @@ import (
 const (
 	cosmeticTrialDurationSec  = 3600 // 1 小时免费试穿种草（0 数值，到期自动还原）
 	lightCardWeeklyTrialQuota = 3    // 仙途轻享卡每周可重复实战试穿额度（UTC+8 周一 05:00 重置，绝无每日打卡）
+	maxLightCardDays          = 180  // 仙途轻享/季享卡剩余时长叠加上限（防误购无限叠加）
+	adBagWeeklyCap            = 14   // 小游戏自愿观影礼袋每周上限（UTC+8 周一 05:00 重置，无日清）
+	adTrialExtendWeeklyCap    = 7    // 小游戏自愿观影续 1 小时试穿每周上限（0 通胀促转化）
+	freePresetSlots           = 2    // 免费开黑快捷方案槽数量
+	expandedPresetSlots       = 5    // 扩容后永久开黑快捷方案槽数量（轻享卡生效期再 +1）
+	freeHighlightSlots        = 5    // 免费精彩战绩收藏位
+	expandedHighlightSlots    = 20   // 扩容后精彩战绩收藏位
+	maxRecentMatches          = 6    // 自动保留最近 6 场战绩供一键收藏
 	celebrationDurationSec    = 180  // 开黑同乐礼炮/仙茶席房间停留 180 秒
 	maxActiveRoomCelebrations = 3    // 单房同时最多 3 场同乐庆典防刷屏
 	weeklyCelebrationCoinCap  = 300  // 每账号每周庆典沾喜气灵币上限（UTC+8 周一 05:00 重置，无日清打卡）
@@ -239,7 +247,11 @@ func (s *PlatformService) quoteCatalogItemLocked(p *domain.PlayerProfile, item m
 	missing := make([]string, 0, len(item.BundleItemIDs))
 	missingCoinsSum := 0
 	missingCentsSum := 0
+	allBundleCentsSum := 0
 	for _, memberID := range item.BundleItemIDs {
+		if m, ok := s.catalogByID[memberID]; ok {
+			allBundleCentsSum += m.PriceCentsCNY
+		}
 		if slices.Contains(p.OwnedItemIDs, memberID) {
 			continue
 		}
@@ -252,8 +264,19 @@ func (s *PlatformService) quoteCatalogItemLocked(p *domain.PlayerProfile, item m
 	ownedCount := len(item.BundleItemIDs) - len(missing)
 	out.OwnedInBundleCount = ownedCount
 	out.MissingItemIDs = missing
+	// 若 DLC 本身定价高于附赠外观总价，差额即为 DLC 秘境共享本身底价，保证补齐报价单调递减
+	dlcCoreCents := 0
+	if item.Category == "dlc_pack" && item.PriceCentsCNY > allBundleCentsSum && !slices.Contains(p.OwnedItemIDs, item.ItemID) {
+		dlcCoreCents = item.PriceCentsCNY - allBundleCentsSum
+	}
 
 	if len(missing) == 0 {
+		if dlcCoreCents > 0 {
+			out.MissingItemIDs = []string{item.ItemID}
+			out.EffectivePriceCoins = 0
+			out.EffectivePriceCentsCNY = dlcCoreCents
+			return out
+		}
 		out.EffectivePriceCoins = 0
 		out.EffectivePriceCentsCNY = 0
 		return out
@@ -267,7 +290,7 @@ func (s *PlatformService) quoteCatalogItemLocked(p *domain.PlayerProfile, item m
 		bps = 8000
 	}
 	if item.PriceCentsCNY > 0 && missingCentsSum > 0 {
-		effCents := (missingCentsSum*bps + 9999) / 10000
+		effCents := dlcCoreCents + (missingCentsSum*bps+9999)/10000
 		if effCents < 100 {
 			effCents = 100
 		}
@@ -569,5 +592,395 @@ func (s *PlatformService) ClaimRoomCelebration(req domain.ClaimCelebrationReques
 		CombatBonusGranted: 0,
 		Message:            fmt.Sprintf("沾喜气成功！获得 +%d 纯外观招财灵币（本周 %d/%d，0 战斗数值）。", grant, p.WeeklyCelebrationCoins, weeklyCelebrationCoinCap),
 		Profile:            cloneProfile(p),
+	}, nil
+}
+
+// --- 5. 按需场景激励视频（小游戏无版号空窗期 IAA：观影礼袋 14/周 + 续 1 小时试穿 7/周，首审关闭、免广卡直领） ---
+
+func lightCardAddDays(itemID string) int {
+	switch itemID {
+	case "light_card_monthly":
+		return 30
+	case "light_card_quarterly":
+		return 90
+	default:
+		return 0
+	}
+}
+
+func canStackLightCard(p *domain.PlayerProfile, itemID string, nowUnix int64) bool {
+	addDays := lightCardAddDays(itemID)
+	if addDays <= 0 {
+		return true
+	}
+	base := p.LightCardExpiresAtUnix
+	if base < nowUnix {
+		base = nowUnix
+	}
+	return (base+int64(addDays)*86400)-nowUnix <= int64(maxLightCardDays)*86400
+}
+
+func effectivePresetSlotCap(p *domain.PlayerProfile, nowUnix int64) int {
+	capSlots := freePresetSlots
+	if p != nil && slices.Contains(p.OwnedItemIDs, "preset_slot_expand") {
+		capSlots = expandedPresetSlots
+	}
+	if p != nil && p.LightCardExpiresAtUnix > nowUnix {
+		capSlots++ // 仙途轻享/季享卡激活期额外 +1 套临时便利预设槽
+	}
+	return capSlots
+}
+
+func effectiveHighlightSlotCap(p *domain.PlayerProfile) int {
+	if p != nil && slices.Contains(p.OwnedItemIDs, "highlight_vault_expand") {
+		return expandedHighlightSlots
+	}
+	return freeHighlightSlots
+}
+
+func (s *PlatformService) claimRewardedAdWithTime(req domain.ClaimRewardedAdRequest, now time.Time) (domain.ClaimRewardedAdResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.players[req.PlayerID]
+	if !ok {
+		return domain.ClaimRewardedAdResponse{}, errors.New("player not found")
+	}
+	if !req.UserInitiated {
+		return domain.ClaimRewardedAdResponse{}, errors.New("forced or non-user-initiated ads are forbidden")
+	}
+	platformID := req.PlatformID
+	if platformID == "" {
+		platformID = p.PlatformID
+	}
+	policy := monetization.BuildPlatformPolicy(platformID, s.cfg.RewardedAdSlotEnabled)
+	if policy.Tier == monetization.TierPCConsole {
+		return domain.ClaimRewardedAdResponse{}, errors.New("rewarded ads are disabled on PC/Console buy-to-play platforms")
+	}
+	skipped := p.HasPermanentAdFree
+	if !skipped && !policy.RewardedAdSlotEnabled {
+		return domain.ClaimRewardedAdResponse{}, errors.New("rewarded ad slot disabled by server review gate")
+	}
+
+	week := currentWeekIndex(now)
+	if p.AdRewardWeekKey != week {
+		p.AdRewardWeekKey = week
+		p.AdBagWeeklyUsed = 0
+		p.AdTrialExtendWeeklyUsed = 0
+	}
+
+	slotID := req.SlotID
+	if slotID == "" {
+		slotID = "lobby_voluntary_bag"
+	}
+
+	// 场景 B：商城按需「观影续 1 小时试穿」（0 通胀、绝不写入 ownedItemIds、周限 7 次）
+	if slotID == "shop_trial_extend" {
+		if p.AdTrialExtendWeeklyUsed >= adTrialExtendWeeklyCap {
+			return domain.ClaimRewardedAdResponse{}, fmt.Errorf("weekly ad trial-extend quota reached (%d/%d, resets Mon 05:00 UTC+8)", p.AdTrialExtendWeeklyUsed, adTrialExtendWeeklyCap)
+		}
+		item, exists := s.catalogByID[req.TargetItemID]
+		if !exists || !item.SupportsTrial || item.CombatBonus != 0 || item.IsGacha {
+			return domain.ClaimRewardedAdResponse{}, errors.New("target item does not support trial extension")
+		}
+		if slices.Contains(p.OwnedItemIDs, item.ItemID) {
+			return domain.ClaimRewardedAdResponse{}, errors.New("item already owned")
+		}
+		nowUnix := now.Unix()
+		pruneExpiredTrialsLocked(p, nowUnix)
+		clearTrialForCategoryLocked(p, item.Category)
+		expUnix := now.Add(time.Duration(cosmeticTrialDurationSec) * time.Second).Unix()
+		p.ActiveTrials = append(p.ActiveTrials, domain.ActiveTrial{
+			ItemID:        item.ItemID,
+			Category:      item.Category,
+			ExpiresAtUnix: expUnix,
+		})
+		if !slices.Contains(p.TrialUsedItemIDs, item.ItemID) {
+			p.TrialUsedItemIDs = append(p.TrialUsedItemIDs, item.ItemID)
+		}
+		p.AdTrialExtendWeeklyUsed++
+		s.refreshPlayerRoomsLocked(p)
+		if skipped {
+			s.incEventLocked("ad_free_trial_extend")
+		} else {
+			s.incEventLocked("voluntary_ad_trial_extend")
+		}
+		s.persistLocked()
+		prefix := "已自愿观影续享"
+		if skipped {
+			prefix = "永久免广告特权卡生效：已免播放续享"
+		}
+		return domain.ClaimRewardedAdResponse{
+			Ok:                  true,
+			SlotID:              slotID,
+			SkippedViaAdFree:    skipped,
+			RewardCoinsGranted:  0,
+			CombatBonusGranted:  0,
+			TotalFestiveCoins:   p.FestiveCoins,
+			WeeklyUsed:          p.AdTrialExtendWeeklyUsed,
+			WeeklyCap:           adTrialExtendWeeklyCap,
+			TrialExtendedItemID: item.ItemID,
+			TrialExpiresAtUnix:  expUnix,
+			Message:             fmt.Sprintf("%s【%s】1 小时实战试穿（本周 %d/%d，0 战斗数值）。", prefix, item.Title, p.AdTrialExtendWeeklyUsed, adTrialExtendWeeklyCap),
+			Profile:             cloneProfile(p),
+		}, nil
+	}
+
+	// 场景 A：自愿招财灵币礼袋（周限 14 次防脚本，UTC+8 周一 05:00 重置，无日清打卡）
+	if p.AdBagWeeklyUsed >= adBagWeeklyCap {
+		return domain.ClaimRewardedAdResponse{}, fmt.Errorf("weekly voluntary reward bag quota reached (%d/%d, resets Mon 05:00 UTC+8)", p.AdBagWeeklyUsed, adBagWeeklyCap)
+	}
+	const rewardCoins = 40
+	p.FestiveCoins += rewardCoins
+	p.AdBagWeeklyUsed++
+	if skipped {
+		s.incEventLocked("ad_free_direct_claim")
+	} else {
+		s.incEventLocked("voluntary_ad_claim")
+	}
+	s.persistLocked()
+	msg := fmt.Sprintf("已领取自愿观影礼袋：获得 +%d 招财灵币（本周 %d/%d，纯外观货币 0 数值）。", rewardCoins, p.AdBagWeeklyUsed, adBagWeeklyCap)
+	if skipped {
+		msg = fmt.Sprintf("永久免广告特权卡生效：已免播放直领 +%d 招财灵币（本周 %d/%d，0 战斗数值）。", rewardCoins, p.AdBagWeeklyUsed, adBagWeeklyCap)
+	}
+	return domain.ClaimRewardedAdResponse{
+		Ok:                 true,
+		SlotID:             slotID,
+		SkippedViaAdFree:   skipped,
+		RewardCoinsGranted: rewardCoins,
+		CombatBonusGranted: 0,
+		TotalFestiveCoins:  p.FestiveCoins,
+		WeeklyUsed:         p.AdBagWeeklyUsed,
+		WeeklyCap:          adBagWeeklyCap,
+		Message:            msg,
+		Profile:            cloneProfile(p),
+	}, nil
+}
+
+// --- 6. 轻便利（0 战斗数值）：快捷开房预设槽 & 精彩战绩永久收藏阁 ---
+
+func (s *PlatformService) SaveLoadoutPreset(req domain.SavePresetRequest, now time.Time) (domain.PresetResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.players[req.PlayerID]
+	if !ok {
+		return domain.PresetResponse{}, errors.New("player not found")
+	}
+	name := req.Name
+	if len(name) == 0 {
+		name = "开黑方案"
+	}
+	if len([]rune(name)) > 16 {
+		name = string([]rune(name)[:16])
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = "coop"
+	}
+	heroID := req.HeroID
+	if heroID == "" {
+		heroID = p.SelectedHeroID
+	}
+	affixes := append([]string{}, req.Affixes...)
+	if len(affixes) > 2 {
+		affixes = affixes[:2]
+	}
+
+	slotCap := effectivePresetSlotCap(p, now.Unix())
+	if req.PresetID != "" {
+		for i := range p.LoadoutPresets {
+			if p.LoadoutPresets[i].PresetID == req.PresetID {
+				p.LoadoutPresets[i] = domain.LoadoutPreset{
+					PresetID:    req.PresetID,
+					Name:        name,
+					Mode:        mode,
+					HeroID:      heroID,
+					FormationID: req.FormationID,
+					Affixes:     affixes,
+				}
+				s.persistLocked()
+				cp := cloneProfile(p)
+				return domain.PresetResponse{
+					Ok:             true,
+					PresetSlotCap:  slotCap,
+					LoadoutPresets: cp.LoadoutPresets,
+					Message:        fmt.Sprintf("已更新开黑预设【%s】（当前 %d/%d 套，0 数值便利）", name, len(cp.LoadoutPresets), slotCap),
+					Profile:        cp,
+				}, nil
+			}
+		}
+	}
+	if len(p.LoadoutPresets) >= slotCap {
+		return domain.PresetResponse{}, fmt.Errorf("preset slot limit reached (%d/%d); expand in shop or delete an existing preset", len(p.LoadoutPresets), slotCap)
+	}
+	s.seq++
+	pid := fmt.Sprintf("pre_%d_%s", s.seq, randomHex(2))
+	p.LoadoutPresets = append(p.LoadoutPresets, domain.LoadoutPreset{
+		PresetID:    pid,
+		Name:        name,
+		Mode:        mode,
+		HeroID:      heroID,
+		FormationID: req.FormationID,
+		Affixes:     affixes,
+	})
+	s.incEventLocked("loadout_preset_save")
+	s.persistLocked()
+	cp := cloneProfile(p)
+	return domain.PresetResponse{
+		Ok:             true,
+		PresetSlotCap:  slotCap,
+		LoadoutPresets: cp.LoadoutPresets,
+		Message:        fmt.Sprintf("已保存开黑快捷方案【%s】（%d/%d 套）", name, len(cp.LoadoutPresets), slotCap),
+		Profile:        cp,
+	}, nil
+}
+
+func (s *PlatformService) DeleteLoadoutPreset(req domain.DeletePresetRequest, now time.Time) (domain.PresetResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.players[req.PlayerID]
+	if !ok {
+		return domain.PresetResponse{}, errors.New("player not found")
+	}
+	found := false
+	kept := p.LoadoutPresets[:0]
+	for _, pr := range p.LoadoutPresets {
+		if pr.PresetID == req.PresetID {
+			found = true
+			continue
+		}
+		kept = append(kept, pr)
+	}
+	if !found {
+		return domain.PresetResponse{}, errors.New("preset not found")
+	}
+	p.LoadoutPresets = kept
+	s.persistLocked()
+	cp := cloneProfile(p)
+	return domain.PresetResponse{
+		Ok:             true,
+		PresetSlotCap:  effectivePresetSlotCap(p, now.Unix()),
+		LoadoutPresets: cp.LoadoutPresets,
+		Message:        "已删除该快捷开房预设。",
+		Profile:        cp,
+	}, nil
+}
+
+func recordRecentMatchLocked(p *domain.PlayerProfile, row domain.PlayerSettlementRow, req domain.SettlementCallbackRequest, nowUnix int64) {
+	if p == nil || req.MatchID == "" {
+		return
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = "coop"
+	}
+	hero := row.HeroID
+	if hero == "" {
+		hero = p.SelectedHeroID
+	}
+	rec := domain.MatchHighlight{
+		MatchID:        req.MatchID,
+		Mode:           mode,
+		Result:         req.Result,
+		WavesCleared:   req.WavesCleared,
+		DurationSec:    req.DurationSec,
+		Kills:          row.Kills,
+		IsMvp:          row.IsMvp,
+		HeroID:         hero,
+		RecordedAtUnix: nowUnix,
+	}
+	out := make([]domain.MatchHighlight, 0, maxRecentMatches)
+	out = append(out, rec)
+	for _, old := range p.RecentMatches {
+		if old.MatchID == rec.MatchID {
+			continue
+		}
+		out = append(out, old)
+		if len(out) >= maxRecentMatches {
+			break
+		}
+	}
+	p.RecentMatches = out
+}
+
+func (s *PlatformService) PinMatchHighlight(req domain.PinHighlightRequest) (domain.HighlightResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.players[req.PlayerID]
+	if !ok {
+		return domain.HighlightResponse{}, errors.New("player not found")
+	}
+	if req.MatchID == "" {
+		return domain.HighlightResponse{}, errors.New("matchId is required")
+	}
+	capSlots := effectiveHighlightSlotCap(p)
+	for _, h := range p.PinnedHighlights {
+		if h.MatchID == req.MatchID {
+			cp := cloneProfile(p)
+			return domain.HighlightResponse{
+				Ok:               true,
+				HighlightSlotCap: capSlots,
+				RecentMatches:    cp.RecentMatches,
+				PinnedHighlights: cp.PinnedHighlights,
+				Message:          "该场战绩已在永久收藏阁中。",
+				Profile:          cp,
+			}, nil
+		}
+	}
+	var found *domain.MatchHighlight
+	for i := range p.RecentMatches {
+		if p.RecentMatches[i].MatchID == req.MatchID {
+			found = &p.RecentMatches[i]
+			break
+		}
+	}
+	if found == nil {
+		return domain.HighlightResponse{}, errors.New("match not found in recent history")
+	}
+	if len(p.PinnedHighlights) >= capSlots {
+		return domain.HighlightResponse{}, fmt.Errorf("highlight vault limit reached (%d/%d); expand in shop or unpin an older match", len(p.PinnedHighlights), capSlots)
+	}
+	p.PinnedHighlights = append([]domain.MatchHighlight{*found}, p.PinnedHighlights...)
+	s.incEventLocked("match_highlight_pin")
+	s.persistLocked()
+	cp := cloneProfile(p)
+	return domain.HighlightResponse{
+		Ok:               true,
+		HighlightSlotCap: capSlots,
+		RecentMatches:    cp.RecentMatches,
+		PinnedHighlights: cp.PinnedHighlights,
+		Message:          fmt.Sprintf("已永久收藏本局精彩战绩（%d/%d 席，0 数值纯纪念）。", len(cp.PinnedHighlights), capSlots),
+		Profile:          cp,
+	}, nil
+}
+
+func (s *PlatformService) UnpinMatchHighlight(req domain.UnpinHighlightRequest) (domain.HighlightResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.players[req.PlayerID]
+	if !ok {
+		return domain.HighlightResponse{}, errors.New("player not found")
+	}
+	found := false
+	kept := p.PinnedHighlights[:0]
+	for _, h := range p.PinnedHighlights {
+		if h.MatchID == req.MatchID {
+			found = true
+			continue
+		}
+		kept = append(kept, h)
+	}
+	if !found {
+		return domain.HighlightResponse{}, errors.New("highlight not found")
+	}
+	p.PinnedHighlights = kept
+	s.persistLocked()
+	cp := cloneProfile(p)
+	return domain.HighlightResponse{
+		Ok:               true,
+		HighlightSlotCap: effectiveHighlightSlotCap(p),
+		RecentMatches:    cp.RecentMatches,
+		PinnedHighlights: cp.PinnedHighlights,
+		Message:          "已从永久收藏阁移除该场战绩。",
+		Profile:          cp,
 	}, nil
 }

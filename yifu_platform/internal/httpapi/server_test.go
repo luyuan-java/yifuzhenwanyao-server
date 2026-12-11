@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,6 +21,11 @@ func TestZeroP2WAndComplianceCatalogGuardrails(t *testing.T) {
 	tiers := monetization.DefaultTravelPassTiers()
 	if err := monetization.ValidateCatalog(items, tiers); err != nil {
 		t.Fatalf("default catalog failed compliance validation: %v", err)
+	}
+	for _, b := range monetization.DefaultTravelPassBooks() {
+		if err := monetization.ValidateCatalog(items, b.Tiers); err != nil {
+			t.Fatalf("travel pass book %s failed compliance validation: %v", b.PassID, err)
+		}
 	}
 	bad := append([]monetization.CatalogItem(nil), items...)
 	bad[0].CombatBonus = 1
@@ -507,7 +513,7 @@ func TestTravelPassBookshelfCompleteSetTrialAndCelebration(t *testing.T) {
 	sel2 := postJSON[domain.TravelPassStatusResponse](t, ts.URL+"/api/v1/pass/select", domain.SelectPassRequest{
 		PlayerID: p1, PassID: "travel_pass_wuyue_v2",
 	})
-	if !sel2.Ok || sel2.ActivePassID != "travel_pass_wuyue_v2" || sel2.CurrentXp != 0 || len(sel2.Books) != 3 {
+	if !sel2.Ok || sel2.ActivePassID != "travel_pass_wuyue_v2" || sel2.CurrentXp != 0 || len(sel2.Books) != 4 {
 		t.Fatalf("unexpected bookshelf select response: %+v", sel2)
 	}
 	if sel2.Books[0].CurrentXp != 500 || sel2.Books[1].CurrentXp != 0 || sel2.Books[2].CurrentXp != 0 {
@@ -773,6 +779,224 @@ func TestPetsTauntBannerAndLightCardMonetization(t *testing.T) {
 	})
 	if !eqFree.Ok || eqFree.Profile.EquippedPetID != "pet_fox_free" {
 		t.Fatalf("expected free switch back to pet_fox_free, got %+v", eqFree)
+	}
+}
+
+func TestIaaTrialExtendQuarterlyCardPresetsAndHighlights(t *testing.T) {
+	secret := "iaa-presets-secret"
+	battleMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer battleMock.Close()
+
+	svc, err := service.NewPlatformService(service.Config{
+		BattleHTTPBaseURL:     battleMock.URL,
+		BattleWSBaseURL:       "ws://battle.local",
+		PlatformPublicBaseURL: "http://platform.local",
+		SharedSecret:          secret,
+		RewardedAdSlotEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("init svc: %v", err)
+	}
+	ts := httptest.NewServer(httpapi.NewServer(svc, secret, "*").Handler())
+	defer ts.Close()
+
+	lWx := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "wechat_minigame", DeviceID: "iaa_wx_1", Nickname: "小游戏道友",
+	})
+	lPc := postJSON[domain.LoginResponse](t, ts.URL+"/api/v1/auth/login", domain.LoginRequest{
+		PlatformID: "steam", DeviceID: "iaa_pc_1", Nickname: "买断道友",
+	})
+	pWx, pPc := lWx.Profile.PlayerID, lPc.Profile.PlayerID
+
+	// 1. 按需 IAA 观影续 1 小时试穿（不进 ownedItemIds、周限 7 次）+ PC 端硬禁激励广告
+	pcAdBody, _ := json.Marshal(domain.ClaimRewardedAdRequest{
+		PlayerID: pPc, PlatformID: "steam", SlotID: "shop_trial_extend", TargetItemID: "damage_font_spring_gold", UserInitiated: true,
+	})
+	pcAdResp, err := http.Post(ts.URL+"/api/v1/ads/rewarded/claim", "application/json", bytes.NewReader(pcAdBody))
+	if err != nil || pcAdResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected PC rewarded ad rejected 400, err=%v resp=%v", err, pcAdResp)
+	}
+	_ = pcAdResp.Body.Close()
+
+	for i := 1; i <= 7; i++ {
+		ext := postJSON[domain.ClaimRewardedAdResponse](t, ts.URL+"/api/v1/ads/rewarded/claim", domain.ClaimRewardedAdRequest{
+			PlayerID: pWx, PlatformID: "wechat_minigame", SlotID: "shop_trial_extend", TargetItemID: "damage_font_spring_gold", UserInitiated: true,
+		})
+		if !ext.Ok || ext.CombatBonusGranted != 0 || ext.WeeklyUsed != i || ext.WeeklyCap != 7 || ext.TrialExtendedItemID != "damage_font_spring_gold" {
+			t.Fatalf("unexpected trial extend #%d: %+v", i, ext)
+		}
+		for _, id := range ext.Profile.OwnedItemIDs {
+			if id == "damage_font_spring_gold" {
+				t.Fatalf("ad trial extend must never add item to ownedItemIds")
+			}
+		}
+	}
+	overExtBody, _ := json.Marshal(domain.ClaimRewardedAdRequest{
+		PlayerID: pWx, PlatformID: "wechat_minigame", SlotID: "shop_trial_extend", TargetItemID: "damage_font_spring_gold", UserInitiated: true,
+	})
+	overExtResp, err := http.Post(ts.URL+"/api/v1/ads/rewarded/claim", "application/json", bytes.NewReader(overExtBody))
+	if err != nil || overExtResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 8th weekly ad trial extend rejected 400, err=%v resp=%v", err, overExtResp)
+	}
+	_ = overExtResp.Body.Close()
+
+	// 自愿观影礼袋周限 14 次
+	for i := 1; i <= 14; i++ {
+		bag := postJSON[domain.ClaimRewardedAdResponse](t, ts.URL+"/api/v1/ads/rewarded/claim", domain.ClaimRewardedAdRequest{
+			PlayerID: pWx, PlatformID: "wechat_minigame", SlotID: "lobby_voluntary_bag", UserInitiated: true,
+		})
+		if !bag.Ok || bag.RewardCoinsGranted != 40 || bag.WeeklyUsed != i || bag.WeeklyCap != 14 {
+			t.Fatalf("unexpected ad bag #%d: %+v", i, bag)
+		}
+	}
+	overBagBody, _ := json.Marshal(domain.ClaimRewardedAdRequest{
+		PlayerID: pWx, PlatformID: "wechat_minigame", SlotID: "lobby_voluntary_bag", UserInitiated: true,
+	})
+	overBagResp, err := http.Post(ts.URL+"/api/v1/ads/rewarded/claim", "application/json", bytes.NewReader(overBagBody))
+	if err != nil || overBagResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 15th weekly ad bag rejected 400, err=%v resp=%v", err, overBagResp)
+	}
+	_ = overBagResp.Body.Close()
+
+	// 2. 仙途季享卡 90 天 + 180 天叠加上限拦截 + 激活期临时 +1 套快捷预设槽
+	q1 := postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pWx, ItemID: "light_card_quarterly", PayWithCoins: false,
+	})
+	if !q1.Ok || q1.CombatBonusGranted != 0 || q1.Profile.PresetSlotCap != 3 || q1.Profile.LightCardExpiresAtUnix <= time.Now().Unix()+89*86400 {
+		t.Fatalf("expected quarterly light card 90d & preset cap 3, got %+v", q1)
+	}
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pWx, ItemID: "light_card_quarterly", PayWithCoins: false,
+	})
+	// 已叠加 180 天，再买 30 天轻享卡必须被 180 天上限拦截
+	overCardBody, _ := json.Marshal(domain.PurchaseRequest{
+		PlayerID: pWx, ItemID: "light_card_monthly", PayWithCoins: false,
+	})
+	overCardResp, err := http.Post(ts.URL+"/api/v1/shop/purchase", "application/json", bytes.NewReader(overCardBody))
+	if err != nil || overCardResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected light card stack >180d rejected 400, err=%v resp=%v", err, overCardResp)
+	}
+	_ = overCardResp.Body.Close()
+
+	// 3. 灵宠三瑞补齐包按缺口 75 折 + 十殿奇境 DLC 单调补齐报价与全队共享
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pPc, ItemID: "pet_jade_rabbit", PayWithCoins: false,
+	})
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pPc, ItemID: "damage_font_spring_gold", PayWithCoins: false,
+	})
+	catResp, err := http.Get(ts.URL + "/api/v1/shop/catalog?playerId=" + pPc)
+	if err != nil {
+		t.Fatalf("get catalog: %v", err)
+	}
+	var cat domain.ShopCatalogResponse
+	_ = json.NewDecoder(catResp.Body).Decode(&cat)
+	_ = catResp.Body.Close()
+	var petsBundle, tenRealmsDlc *monetization.CatalogItem
+	for i := range cat.Items {
+		if cat.Items[i].ItemID == "bundle_pets_trio" {
+			petsBundle = &cat.Items[i]
+		}
+		if cat.Items[i].ItemID == "dlc_ten_realms_expedition" {
+			tenRealmsDlc = &cat.Items[i]
+		}
+	}
+	// 缺 pet_gold_toad_cub(1200) + pet_nian_lion_cub(1500) = 2700 * 75% = 2025 分
+	if petsBundle == nil || petsBundle.OwnedInBundleCount != 1 || petsBundle.EffectivePriceCentsCNY != 2025 {
+		t.Fatalf("expected bundle_pets_trio prorated 2025 cents, got %+v", petsBundle)
+	}
+	// 十殿 DLC 底价 600 + 缺 seal_settlement_caishen(600) * 80% = 1080 分
+	if tenRealmsDlc == nil || tenRealmsDlc.OwnedInBundleCount != 1 || tenRealmsDlc.EffectivePriceCentsCNY != 1080 {
+		t.Fatalf("expected dlc_ten_realms_expedition prorated 1080 cents, got %+v", tenRealmsDlc)
+	}
+	// 再单独买齐 seal_settlement_caishen 后，DLC 仍可以底价 600 分买下秘境全队共享
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pPc, ItemID: "seal_settlement_caishen", PayWithCoins: false,
+	})
+	buyDlc := postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pPc, ItemID: "dlc_ten_realms_expedition", PayWithCoins: false, ExpectedPriceCentsCNY: 600,
+	})
+	if !buyDlc.Ok || buyDlc.PaidAmountCentsCNY != 600 || buyDlc.CombatBonusGranted != 0 {
+		t.Fatalf("expected dlc_ten_realms_expedition floor buy 600 cents, got %+v", buyDlc)
+	}
+	rm := postJSON[domain.RoomResponse](t, ts.URL+"/api/v1/rooms/create", domain.CreateRoomRequest{
+		PlayerID: pPc, Mode: "coop", MaxPlayers: 5, HeroID: "hero_daotong",
+	})
+	if rm.Room.SharedDlcID != "dlc_ten_realms_expedition" || rm.Room.SharedThemeCombatBonus != 0 {
+		t.Fatalf("expected dlc_ten_realms_expedition shared with room, got %+v", rm.Room)
+	}
+
+	// 4. 轻便利：快捷预设保存/上限/扩容/删除 + 结算记录与精彩战绩收藏/上限/扩容/取消
+	for i := 1; i <= 2; i++ {
+		pr := postJSON[domain.PresetResponse](t, ts.URL+"/api/v1/presets/save", domain.SavePresetRequest{
+			PlayerID: pPc, Name: fmt.Sprintf("预设%d", i), Mode: "coop", HeroID: "hero_daotong", FormationID: "bagua", Affixes: []string{"double_boss"},
+		})
+		if !pr.Ok || pr.PresetSlotCap != 2 || len(pr.LoadoutPresets) != i {
+			t.Fatalf("unexpected preset save #%d: %+v", i, pr)
+		}
+	}
+	overPreBody, _ := json.Marshal(domain.SavePresetRequest{
+		PlayerID: pPc, Name: "超限预设", Mode: "coop", HeroID: "hero_lingyi",
+	})
+	overPreResp, err := http.Post(ts.URL+"/api/v1/presets/save", "application/json", bytes.NewReader(overPreBody))
+	if err != nil || overPreResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 3rd free preset rejected 400, err=%v resp=%v", err, overPreResp)
+	}
+	_ = overPreResp.Body.Close()
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pPc, ItemID: "preset_slot_expand", PayWithCoins: false,
+	})
+	pr3 := postJSON[domain.PresetResponse](t, ts.URL+"/api/v1/presets/save", domain.SavePresetRequest{
+		PlayerID: pPc, Name: "扩容第3套", Mode: "doufa_1v1", HeroID: "hero_jianxia",
+	})
+	if !pr3.Ok || pr3.PresetSlotCap != 5 || len(pr3.LoadoutPresets) != 3 {
+		t.Fatalf("expected expanded preset cap 5, got %+v", pr3)
+	}
+	delRes := postJSON[domain.PresetResponse](t, ts.URL+"/api/v1/presets/delete", domain.DeletePresetRequest{
+		PlayerID: pPc, PresetID: pr3.LoadoutPresets[2].PresetID,
+	})
+	if !delRes.Ok || len(delRes.LoadoutPresets) != 2 {
+		t.Fatalf("expected preset deleted, got %+v", delRes)
+	}
+
+	// 战绩收藏：写入 6 场结算并收藏前 5 场，第 6 场被 5 席免费上限拦截，扩容至 20 席后可收藏并支持取消
+	for i := 1; i <= 6; i++ {
+		_ = svc.HandleSettlementCallback(domain.SettlementCallbackRequest{
+			MatchID: fmt.Sprintf("m_hl_%d", i), Mode: "coop", Result: "victory", WavesCleared: 8, DurationSec: 210,
+			Players: []domain.PlayerSettlementRow{{PlayerID: pPc, HeroID: "hero_daotong", Kills: 88, IsMvp: true, PassXpEarned: 100, FestiveCoins: 50}},
+		})
+	}
+	for i := 1; i <= 5; i++ {
+		pin := postJSON[domain.HighlightResponse](t, ts.URL+"/api/v1/highlights/pin", domain.PinHighlightRequest{
+			PlayerID: pPc, MatchID: fmt.Sprintf("m_hl_%d", i),
+		})
+		if !pin.Ok || pin.HighlightSlotCap != 5 || len(pin.PinnedHighlights) != i {
+			t.Fatalf("unexpected pin #%d: %+v", i, pin)
+		}
+	}
+	overPinBody, _ := json.Marshal(domain.PinHighlightRequest{PlayerID: pPc, MatchID: "m_hl_6"})
+	overPinResp, err := http.Post(ts.URL+"/api/v1/highlights/pin", "application/json", bytes.NewReader(overPinBody))
+	if err != nil || overPinResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 6th free highlight pin rejected 400, err=%v resp=%v", err, overPinResp)
+	}
+	_ = overPinResp.Body.Close()
+	_ = postJSON[domain.PurchaseResponse](t, ts.URL+"/api/v1/shop/purchase", domain.PurchaseRequest{
+		PlayerID: pPc, ItemID: "highlight_vault_expand", PayWithCoins: false,
+	})
+	pin6 := postJSON[domain.HighlightResponse](t, ts.URL+"/api/v1/highlights/pin", domain.PinHighlightRequest{
+		PlayerID: pPc, MatchID: "m_hl_6",
+	})
+	if !pin6.Ok || pin6.HighlightSlotCap != 20 || len(pin6.PinnedHighlights) != 6 {
+		t.Fatalf("expected expanded highlight vault cap 20, got %+v", pin6)
+	}
+	unpin := postJSON[domain.HighlightResponse](t, ts.URL+"/api/v1/highlights/unpin", domain.UnpinHighlightRequest{
+		PlayerID: pPc, MatchID: "m_hl_6",
+	})
+	if !unpin.Ok || len(unpin.PinnedHighlights) != 5 {
+		t.Fatalf("expected unpin highlight succeeded, got %+v", unpin)
 	}
 }
 

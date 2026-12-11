@@ -294,6 +294,9 @@ func (s *PlatformService) Purchase(req domain.PurchaseRequest) (domain.PurchaseR
 	if len(item.BundleItemIDs) > 0 && len(quoted.MissingItemIDs) == 0 {
 		return domain.PurchaseResponse{}, errors.New("bundle already completed")
 	}
+	if item.Category == "light_card" && !canStackLightCard(p, item.ItemID, time.Now().Unix()) {
+		return domain.PurchaseResponse{}, fmt.Errorf("light card remaining duration cannot exceed %d days", maxLightCardDays)
+	}
 	if req.PayWithCoins {
 		if quoted.EffectivePriceCoins <= 0 {
 			return domain.PurchaseResponse{}, errors.New("item cannot be bought with coins")
@@ -372,6 +375,9 @@ func (s *PlatformService) VerifyPayment(req domain.VerifyPaymentRequest) (domain
 	quoted := s.quoteCatalogItemLocked(p, item)
 	if len(item.BundleItemIDs) > 0 && len(quoted.MissingItemIDs) == 0 {
 		return domain.VerifyPaymentResponse{}, errors.New("bundle already completed")
+	}
+	if item.Category == "light_card" && !canStackLightCard(p, item.ItemID, time.Now().Unix()) {
+		return domain.VerifyPaymentResponse{}, fmt.Errorf("light card remaining duration cannot exceed %d days", maxLightCardDays)
 	}
 	expectedCents := quoted.EffectivePriceCentsCNY
 	if req.AmountCentsCNY > 0 && expectedCents > 0 && req.AmountCentsCNY < expectedCents {
@@ -540,6 +546,9 @@ func (s *PlatformService) GiftCosmetic(req domain.GiftRequest) (domain.GiftRespo
 	if !item.Consumable && len(item.BundleItemIDs) == 0 && slices.Contains(target.OwnedItemIDs, item.ItemID) {
 		return domain.GiftResponse{}, errors.New("recipient already owns this item")
 	}
+	if item.Category == "light_card" && !canStackLightCard(target, item.ItemID, time.Now().Unix()) {
+		return domain.GiftResponse{}, fmt.Errorf("recipient light card remaining duration cannot exceed %d days", maxLightCardDays)
+	}
 	if req.PayWithCoins {
 		if item.PriceCoins <= 0 || sender.FestiveCoins < item.PriceCoins {
 			return domain.GiftResponse{}, errors.New("insufficient festive coins for gift")
@@ -600,8 +609,16 @@ func (s *PlatformService) Equip(req domain.EquipRequest) (domain.PlayerProfile, 
 					clearTrialForCategoryLocked(p, "room_theme")
 				case "formation_skin":
 					p.EquippedFormationSkinID = item.ItemID
+					clearTrialForCategoryLocked(p, "formation_skin")
 				case "card_frame":
 					p.EquippedCardFrameID = item.ItemID
+					clearTrialForCategoryLocked(p, "card_frame")
+				case "damage_style":
+					p.EquippedDamageStyleID = item.ItemID
+					clearTrialForCategoryLocked(p, "damage_style")
+				case "settlement_seal":
+					p.EquippedSealID = item.ItemID
+					clearTrialForCategoryLocked(p, "settlement_seal")
 				}
 			}
 		}
@@ -688,54 +705,9 @@ func (s *PlatformService) ClaimTravelPass(req domain.ClaimPassRequest) (domain.P
 	return cloneProfile(p), nil
 }
 
-// ClaimRewardedAd 处理小游戏/移动端纯自愿激励视频奖励（PC端禁广告；首审默认关闭；永久免广告卡直接跳过播放领奖）。
+// ClaimRewardedAd 处理小游戏/移动端纯自愿激励视频奖励（PC端禁广告；首审默认关闭；永久免广告卡直接跳过播放；支持观影礼袋 14/周 与续 1 小时试穿 7/周）。
 func (s *PlatformService) ClaimRewardedAd(req domain.ClaimRewardedAdRequest) (domain.ClaimRewardedAdResponse, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p, ok := s.players[req.PlayerID]
-	if !ok {
-		return domain.ClaimRewardedAdResponse{}, errors.New("player not found")
-	}
-	if !req.UserInitiated {
-		return domain.ClaimRewardedAdResponse{}, errors.New("forced or non-user-initiated ads are forbidden")
-	}
-	platformID := req.PlatformID
-	if platformID == "" {
-		platformID = p.PlatformID
-	}
-	policy := monetization.BuildPlatformPolicy(platformID, s.cfg.RewardedAdSlotEnabled)
-	if policy.Tier == monetization.TierPCConsole {
-		return domain.ClaimRewardedAdResponse{}, errors.New("rewarded ads are disabled on PC/Console buy-to-play platforms")
-	}
-
-	const rewardCoins = 40
-	if p.HasPermanentAdFree {
-		p.FestiveCoins += rewardCoins
-		s.incEventLocked("ad_free_direct_claim")
-		s.persistLocked()
-		return domain.ClaimRewardedAdResponse{
-			Ok:                 true,
-			SkippedViaAdFree:   true,
-			RewardCoinsGranted: rewardCoins,
-			CombatBonusGranted: 0,
-			TotalFestiveCoins:  p.FestiveCoins,
-			Message:            "永久免广告特权卡生效：已免播放直接领取招财灵币（纯外观货币，0 战斗数值）。",
-		}, nil
-	}
-	if !policy.RewardedAdSlotEnabled {
-		return domain.ClaimRewardedAdResponse{}, errors.New("rewarded ad slot disabled by server review gate")
-	}
-	p.FestiveCoins += rewardCoins
-	s.incEventLocked("voluntary_ad_claim")
-	s.persistLocked()
-	return domain.ClaimRewardedAdResponse{
-		Ok:                 true,
-		SkippedViaAdFree:   false,
-		RewardCoinsGranted: rewardCoins,
-		CombatBonusGranted: 0,
-		TotalFestiveCoins:  p.FestiveCoins,
-		Message:            "已领取自愿观影礼袋：获得招财灵币（纯外观货币，0 战斗数值）。",
-	}, nil
+	return s.claimRewardedAdWithTime(req, time.Now())
 }
 
 func (s *PlatformService) CreateRoom(req domain.CreateRoomRequest) (domain.RoomView, error) {
@@ -1059,13 +1031,15 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 			p.BestWave = req.WavesCleared
 		}
 		s.creditTravelPassXpLocked(p, row.PassXpEarned)
+		nowUnix := time.Now().Unix()
 		earnedCoins := row.FestiveCoins
-		if p.LightCardExpiresAtUnix > time.Now().Unix() && earnedCoins > 0 {
+		if p.LightCardExpiresAtUnix > nowUnix && earnedCoins > 0 {
 			// 仙途轻享卡：结算纯外观招财灵币 +20%（0 战斗数值加成，绝无每日打卡要求）
 			earnedCoins += (earnedCoins*20 + 99) / 100
 		}
 		p.FestiveCoins += earnedCoins
 		p.ForgeEssence += 20 + req.WavesCleared*5 // 纯免费对局灵粹，绝不付费售卖
+		recordRecentMatchLocked(p, row, req, nowUnix)
 		processed++
 	}
 	if room, ok := s.rooms[req.RoomID]; ok {
@@ -1097,13 +1071,13 @@ func (s *PlatformService) HandleSettlementCallback(req domain.SettlementCallback
 }
 
 func grantItemToPlayer(p *domain.PlayerProfile, item monetization.CatalogItem) []string {
-	if item.ItemID == "light_card_monthly" {
+	if addDays := lightCardAddDays(item.ItemID); addDays > 0 {
 		nowUnix := time.Now().Unix()
 		base := p.LightCardExpiresAtUnix
 		if base < nowUnix {
 			base = nowUnix
 		}
-		p.LightCardExpiresAtUnix = base + 30*86400
+		p.LightCardExpiresAtUnix = base + int64(addDays)*86400
 		return []string{item.ItemID}
 	}
 	if item.Consumable {
@@ -1140,10 +1114,22 @@ func grantItemToPlayer(p *domain.PlayerProfile, item monetization.CatalogItem) [
 			if p.EquippedFormationSkinID == "" {
 				p.EquippedFormationSkinID = id
 			}
+			clearTrialForCategoryLocked(p, "formation_skin")
 		case "card_frame_wuyue_jade":
 			if p.EquippedCardFrameID == "" {
 				p.EquippedCardFrameID = id
 			}
+			clearTrialForCategoryLocked(p, "card_frame")
+		case "damage_font_spring_gold":
+			if p.EquippedDamageStyleID == "" {
+				p.EquippedDamageStyleID = id
+			}
+			clearTrialForCategoryLocked(p, "damage_style")
+		case "seal_settlement_caishen":
+			if p.EquippedSealID == "" {
+				p.EquippedSealID = id
+			}
+			clearTrialForCategoryLocked(p, "settlement_seal")
 		case "pet_gold_toad_cub", "pet_nian_lion_cub", "pet_jade_rabbit":
 			if p.EquippedPetID == "" || p.EquippedPetID == "pet_fox_free" {
 				p.EquippedPetID = id
@@ -1214,6 +1200,8 @@ func buildRoomMember(p *domain.PlayerProfile) domain.RoomMember {
 	ownedDlc := ""
 	if slices.Contains(p.OwnedItemIDs, "dlc_classic_heroes_gallery") {
 		ownedDlc = "dlc_classic_heroes_gallery"
+	} else if slices.Contains(p.OwnedItemIDs, "dlc_ten_realms_expedition") {
+		ownedDlc = "dlc_ten_realms_expedition"
 	} else if slices.Contains(p.OwnedItemIDs, "dlc_founder_archive_pack") {
 		ownedDlc = "dlc_founder_archive_pack"
 	}
@@ -1256,14 +1244,24 @@ func recomputeTeamSharedTheme(room *domain.RoomView) {
 
 func cloneProfile(p *domain.PlayerProfile) domain.PlayerProfile {
 	cp := *p
+	nowUnix := time.Now().Unix()
 	if cp.EquippedPetID == "" {
 		cp.EquippedPetID = "pet_fox_free"
 	}
+	cp.PresetSlotCap = effectivePresetSlotCap(p, nowUnix)
+	cp.HighlightSlotCap = effectiveHighlightSlotCap(p)
 	cp.ClaimedFreeLevels = append([]int{}, p.ClaimedFreeLevels...)
 	cp.ClaimedPaidLevels = append([]int{}, p.ClaimedPaidLevels...)
 	cp.OwnedItemIDs = append([]string{}, p.OwnedItemIDs...)
 	cp.TrialUsedItemIDs = append([]string{}, p.TrialUsedItemIDs...)
 	cp.ActiveTrials = append([]domain.ActiveTrial{}, p.ActiveTrials...)
+	cp.LoadoutPresets = make([]domain.LoadoutPreset, len(p.LoadoutPresets))
+	for i, pr := range p.LoadoutPresets {
+		pr.Affixes = append([]string{}, pr.Affixes...)
+		cp.LoadoutPresets[i] = pr
+	}
+	cp.RecentMatches = append([]domain.MatchHighlight{}, p.RecentMatches...)
+	cp.PinnedHighlights = append([]domain.MatchHighlight{}, p.PinnedHighlights...)
 	cp.PassProgresses = make([]domain.TravelPassProgress, len(p.PassProgresses))
 	for i, pr := range p.PassProgresses {
 		cp.PassProgresses[i] = domain.TravelPassProgress{
